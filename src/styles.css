@@ -28,8 +28,9 @@
 html, body {
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
-  background: #EED296;
+  background: #2F7DD1;
   color: var(--ink);
   font-family: var(--font-body);
   touch-action: none;
@@ -39,8 +40,9 @@ html, body {
 #game-canvas {
   position: fixed;
   inset: 0;
-  width: 100%;
-  height: 100%;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
   display: block;
   z-index: 1;
 }
@@ -375,15 +377,18 @@ body.state-playing #menu-overlay {
 
 .hud-top-stack {
   position: fixed;
-  top: max(8px, env(safe-area-inset-top));
+  top: 0;
   left: 8px;
   right: 8px;
   max-width: 440px;
   margin: 0 auto;
+  padding-top: max(10px, env(safe-area-inset-top));
   display: flex;
   flex-direction: column;
   gap: 5px;
   pointer-events: auto;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .hud-row {
@@ -393,11 +398,13 @@ body.state-playing #menu-overlay {
   gap: 5px;
   padding: 5px 8px;
   border-radius: 10px;
-  background: linear-gradient(180deg, rgba(245, 230, 196, 0.95) 0%, rgba(223, 196, 146, 0.95) 100%);
+  background: linear-gradient(180deg, #F6E7C8 0%, #E7CE9C 100%);
   border: 2px solid #8A5B23;
   box-shadow:
     inset 0 0 0 1.5px rgba(182, 66, 36, 0.55),
     0 3px 10px rgba(46, 28, 10, 0.3);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .hud-stat {
@@ -463,8 +470,8 @@ body.state-playing #menu-overlay {
   margin-left: auto;
   padding: 3px 7px;
   border-radius: 7px;
-  background: rgba(114, 71, 24, 0.14);
-  border: 1px solid rgba(138, 91, 35, 0.45);
+  background: #DFC38D;
+  border: 1px solid #9A6B2F;
   font-size: 11px;
   font-weight: 700;
   color: var(--ink);
@@ -479,11 +486,13 @@ body.state-playing #menu-overlay {
   gap: 7px;
   padding: 5px 10px;
   border-radius: 9px;
-  background: linear-gradient(90deg, rgba(243, 226, 190, 0.92), rgba(232, 207, 160, 0.92));
+  background: linear-gradient(180deg, #F6E7C8 0%, #E7CE9C 100%);
   border: 1.8px solid #966324;
   box-shadow: 0 3px 8px rgba(46, 28, 10, 0.25);
   cursor: pointer;
   text-align: left;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .hud-quest-scroll.claimable {
   border-color: #1F8A4C;
@@ -761,8 +770,7 @@ body.state-playing #menu-overlay {
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: rgba(34, 20, 8, 0.68);
-  backdrop-filter: blur(4px);
+  background: rgba(34, 20, 8, 0.72);
   display: flex;
   align-items: center;
   justify-content: center;

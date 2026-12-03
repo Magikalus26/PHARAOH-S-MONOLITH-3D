@@ -114,14 +114,14 @@ export class SceneManager {
   constructor(canvas) {
     this.canvas = canvas;
 
-    // Mobile-locked 60 FPS WebGLRenderer (devicePixelRatio capped at 1.5, ACESFilmicToneMapping)
+    // Razor-sharp Retina mobile WebGLRenderer (devicePixelRatio capped at 2, ACESFilmicToneMapping)
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
       alpha: false
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -249,14 +249,17 @@ export class SceneManager {
     this._buildAtmosphericDust();
 
     window.addEventListener('resize', () => this.onResize());
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => this.onResize());
+    }
   }
 
   onResize() {
     const w = window.innerWidth;
-    const h = Math.max(1, window.innerHeight);
+    const h = Math.max(1, window.visualViewport ? Math.round(window.visualViewport.height) : window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
   }
 
