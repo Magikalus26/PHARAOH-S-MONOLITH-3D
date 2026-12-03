@@ -235,6 +235,7 @@
     <div class="hud-right-controls">
       <div class="hud-context-pills">
         <button class="ctx-pill gold hidden" id="btn-pull-sled">🛷 PULL SLED</button>
+        <button class="ctx-pill vacuum-suction hidden" id="btn-vacuum-mode">🌀 Mode: SUCTION</button>
         <button class="ctx-pill parchment hidden" id="btn-place-mode">Mode: PLACE · 1×1</button>
       </div>
       <button class="action-seal" id="btn-action" aria-label="Context Action">
@@ -243,6 +244,26 @@
         <span class="seal-label" id="action-seal-label">MINE</span>
       </button>
     </div>
+
+    <!-- Bottom Quick-Switch Egyptian Papyrus & Gold Tool Hotbar -->
+    <nav id="tool-hotbar" class="tool-hotbar" aria-label="Quick Tool Switcher">
+      <button class="hotbar-slot active" data-tool="hands" id="slot-hands">
+        <span class="hb-icon">🤲</span>
+        <span class="hb-label">Hands/Sled</span>
+      </button>
+      <button class="hotbar-slot" data-tool="drill" id="slot-drill">
+        <span class="hb-icon">⛏️</span>
+        <span class="hb-label" id="slot-drill-label">Pickaxe</span>
+      </button>
+      <button class="hotbar-slot" data-tool="vacuum" id="slot-vacuum">
+        <span class="hb-icon">🌀</span>
+        <span class="hb-label" id="slot-vacuum-label">Vacuum 🔒</span>
+      </button>
+      <button class="hotbar-slot" data-tool="carver" id="slot-carver">
+        <span class="hb-icon">⚙️</span>
+        <span class="hb-label" id="slot-carver-label">Carver 🔒</span>
+      </button>
+    </nav>
   </div>
 
   <!-- ==================== MODALS & TOAST ==================== -->

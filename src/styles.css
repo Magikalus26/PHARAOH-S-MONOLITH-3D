@@ -549,23 +549,23 @@ body.state-playing #menu-overlay {
   background: #FFF2B8;
 }
 
-/* Floating Virtual Thumbstick (Bottom-Left) */
+/* Floating Virtual Thumbstick (Bottom-Left, seated cleanly above Quick Tool Hotbar) */
 #joystick-zone {
   position: fixed;
-  left: 10px;
-  bottom: max(18px, env(safe-area-inset-bottom));
-  width: 146px;
-  height: 146px;
+  left: 8px;
+  bottom: max(68px, calc(env(safe-area-inset-bottom) + 64px));
+  width: 140px;
+  height: 140px;
   pointer-events: auto;
   touch-action: none;
 }
 
 .joystick-base {
   position: absolute;
-  left: 73px;
-  top: 73px;
-  width: 96px;
-  height: 96px;
+  left: 70px;
+  top: 70px;
+  width: 92px;
+  height: 92px;
   transform: translate(-50%, -50%);
   border-radius: 50%;
   background: radial-gradient(circle, rgba(243, 226, 190, 0.32) 0%, rgba(196, 148, 72, 0.45) 100%);
@@ -584,8 +584,8 @@ body.state-playing #menu-overlay {
 }
 
 .joystick-knob {
-  width: 42px;
-  height: 42px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   background: linear-gradient(180deg, #FBF0CE 0%, #D9A74E 100%);
   border: 2.5px solid #6E4212;
@@ -595,12 +595,12 @@ body.state-playing #menu-overlay {
 /* Bottom-Right Contextual Controls & Terracotta Action Seal */
 .hud-right-controls {
   position: fixed;
-  right: 14px;
-  bottom: max(22px, env(safe-area-inset-bottom));
+  right: 12px;
+  bottom: max(72px, calc(env(safe-area-inset-bottom) + 68px));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 10px;
+  gap: 8px;
   pointer-events: auto;
 }
 
@@ -608,14 +608,14 @@ body.state-playing #menu-overlay {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 7px;
+  gap: 6px;
 }
 
 .ctx-pill {
-  padding: 7px 12px;
+  padding: 6px 11px;
   border-radius: 999px;
   font-family: var(--font-display);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 800;
   letter-spacing: 0.04em;
   cursor: pointer;
@@ -637,12 +637,22 @@ body.state-playing #menu-overlay {
   color: #FFF7EB;
   border-color: #6B1F0E;
 }
+.ctx-pill.vacuum-suction {
+  background: linear-gradient(180deg, #BAE6FD 0%, #2563EB 100%);
+  color: #F8FAFC;
+  border: 2px solid #1E3A8A;
+}
+.ctx-pill.vacuum-spit {
+  background: linear-gradient(180deg, #FEF08A 0%, #EA580C 100%);
+  color: #FFF7ED;
+  border: 2px solid #7C2D12;
+}
 
 /* Tactile Terracotta & Antique Gold Circular Action Seal */
 .action-seal {
   position: relative;
-  width: 86px;
-  height: 86px;
+  width: 82px;
+  height: 82px;
   border-radius: 50%;
   border: 3.5px solid #F2C452;
   background: radial-gradient(circle at 35% 30%, #D95E38 0%, #A9381C 62%, #74200E 100%);
@@ -671,15 +681,79 @@ body.state-playing #menu-overlay {
   pointer-events: none;
 }
 .seal-icon {
-  font-size: 24px;
+  font-size: 22px;
   line-height: 1;
 }
 .seal-label {
   font-family: var(--font-display);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 900;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   text-shadow: 0 1.5px 3px rgba(0, 0, 0, 0.6);
+}
+
+/* ==================== QUICK-SWITCH PAPYRUS TOOL HOTBAR ==================== */
+.tool-hotbar {
+  position: fixed;
+  left: 50%;
+  bottom: max(10px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: min(95vw, 370px);
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  padding: 5px;
+  border-radius: 13px;
+  background: linear-gradient(180deg, rgba(245, 230, 196, 0.96) 0%, rgba(217, 186, 130, 0.96) 100%);
+  border: 2.2px solid #754819;
+  box-shadow:
+    inset 0 0 0 1.5px rgba(30, 70, 130, 0.5),
+    0 6px 16px rgba(36, 20, 6, 0.45);
+  pointer-events: auto;
+}
+
+.hotbar-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  height: 44px;
+  padding: 2px 3px;
+  border-radius: 9px;
+  border: 1.6px solid rgba(117, 72, 25, 0.55);
+  background: linear-gradient(180deg, #FAF0D7 0%, #E2C48D 100%);
+  color: var(--ink);
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.15s ease;
+}
+.hotbar-slot:active { transform: scale(0.94); }
+.hotbar-slot.active {
+  background: linear-gradient(180deg, #FFF3B0 0%, #DF9F2B 100%);
+  border-color: var(--lapis);
+  box-shadow: inset 0 0 0 1.5px var(--lapis), 0 2px 6px rgba(30, 70, 130, 0.35);
+}
+.hotbar-slot.locked {
+  opacity: 0.65;
+}
+.hb-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+.hb-label {
+  font-family: var(--font-display);
+  font-size: 8.5px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.upgrade-card.highlight-card {
+  border-color: #C4871D;
+  box-shadow: inset 0 0 0 1px rgba(242, 196, 78, 0.65), 0 3px 10px rgba(46, 26, 8, 0.2);
 }
 
 /* ==================== PAPYRUS MODALS (CODEX, UPGRADES, OPTIONS) ==================== */

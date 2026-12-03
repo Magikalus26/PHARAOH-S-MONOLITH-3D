@@ -337,4 +337,172 @@ export class SynthAudio {
     osc.start(t);
     osc.stop(t + 0.05);
   }
+
+  /** Heavy Bronze Quarry Drill / Auger vibration + stone grind */
+  playDrillAuger() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(105 + Math.random() * 18, t);
+    osc.frequency.linearRampToValueAtTime(84, t + 0.17);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(520, t);
+    g.gain.setValueAtTime(0.22, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.2);
+
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1100, t);
+      bp.Q.value = 1.8;
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.28, t);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(t, Math.random() * 0.6, 0.18);
+    }
+  }
+
+  /** Pneumatic / Ancient-Tech Jackhammer rapid percussion burst */
+  playJackhammer() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+
+    // Punchy pneumatic piston thump + high metallic chisel snap
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(165, t);
+    osc.frequency.exponentialRampToValueAtTime(48, t + 0.085);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(750, t);
+    g.gain.setValueAtTime(0.26, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.10);
+
+    const ring = this.ctx.createOscillator();
+    const rg = this.ctx.createGain();
+    ring.type = 'triangle';
+    ring.frequency.setValueAtTime(2150 + Math.random() * 300, t);
+    rg.gain.setValueAtTime(0.11, t);
+    rg.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+    ring.connect(rg);
+    rg.connect(this.masterGain);
+    ring.start(t);
+    ring.stop(t + 0.07);
+  }
+
+  /** Swirling vortex turbine wind suction */
+  playVacuumSuction() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    if (this._lastVacTime && t - this._lastVacTime < 0.16) return;
+    this._lastVacTime = t;
+
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(480, t);
+      bp.frequency.exponentialRampToValueAtTime(1450, t + 0.16);
+      bp.Q.value = 3.0;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.02, t);
+      g.gain.linearRampToValueAtTime(0.24, t + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start(t, Math.random() * 0.5, 0.2);
+    }
+
+    const whirr = this.ctx.createOscillator();
+    const wg = this.ctx.createGain();
+    whirr.type = 'sine';
+    whirr.frequency.setValueAtTime(320, t);
+    whirr.frequency.exponentialRampToValueAtTime(520, t + 0.15);
+    wg.gain.setValueAtTime(0.06, t);
+    wg.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    whirr.connect(wg);
+    wg.connect(this.masterGain);
+    whirr.start(t);
+    whirr.stop(t + 0.17);
+  }
+
+  /** Pressurized launcher cannon spit / eject thump */
+  playVacuumSpit() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(260, t);
+    osc.frequency.exponentialRampToValueAtTime(75, t + 0.12);
+    g.gain.setValueAtTime(0.30, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.15);
+
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.setValueAtTime(1200, t);
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.18, t);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      src.connect(hp);
+      hp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(t, Math.random() * 0.5, 0.1);
+    }
+  }
+
+  /** Mechanical stone-sawing buzz for the Automatic Carving Machine */
+  playAutoSaw(proximity = 1.0) {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    if (this._lastSawTime && t - this._lastSawTime < 0.24) return;
+    this._lastSawTime = t;
+
+    const vol = Math.max(0.03, Math.min(1, proximity)) * 0.14;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(240 + Math.random() * 35, t);
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1400, t);
+    bp.Q.value = 2.2;
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+    osc.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.23);
+  }
 }

@@ -2,21 +2,33 @@ import './styles.css';
 import { SceneManager } from './engine/SceneManager.js';
 import { PyramidBuilder, TOTAL_BLOCKS } from './engine/PyramidBuilder.js';
 import { PhysicsSystem } from './physics/PhysicsSystem.js';
+import { AutoCarverMachine } from './gameplay/AutoCarverMachine.js';
 import { InteractionLoop } from './gameplay/InteractionLoop.js';
 import { QuestCodex } from './ui/QuestCodex.js';
-import { UpgradesDrawer, PICKAXE_TIERS, SLED_TIERS } from './ui/UpgradesDrawer.js';
+import {
+  UpgradesDrawer,
+  PICKAXE_TIERS,
+  BACKPACK_TIERS,
+  VACUUM_TIERS,
+  AUTOCARVER_TIERS,
+  SLED_TIERS
+} from './ui/UpgradesDrawer.js';
 import { SynthAudio } from './audio/SynthAudio.js';
 
 const SAVE_KEY = 'pharaoh_monolith_3d_save_v1';
 
 const ACTION_ICONS = {
   pickaxe: '⛏️',
+  drill: '🔩',
   chisel: '🔨',
   grab: '🪨',
   load: '📦',
   sled: '🛷',
   place: '🧱',
   remove: '✖️',
+  vacuum: '🌀',
+  spit: '🔥',
+  carver: '⚙️',
   compass: '𓂀'
 };
 
@@ -27,8 +39,16 @@ class GameState {
     this.deben = 0;
     this.sandbox = false;
     this.selectedBrush = '1x1';
+    this.activeTool = 'hands'; // 'hands' | 'drill' | 'vacuum' | 'carver'
     this.inventory = { rough: 0, carved: 0 };
-    this.upgrades = { pickaxe: 1, sled: 1, brush: 1 };
+    this.upgrades = {
+      pickaxe: 1,
+      backpack: 1,
+      vacuum: 0,
+      autoCarver: 0,
+      sled: 1,
+      brush: 1
+    };
     this.claimedQuests = [];
     this.stats = {
       stonesQuarried: 0,
@@ -49,12 +69,26 @@ class GameState {
     return PICKAXE_TIERS[Math.min(PICKAXE_TIERS.length - 1, Math.max(0, this.upgrades.pickaxe - 1))];
   }
 
+  getBackpackStats() {
+    return BACKPACK_TIERS[Math.min(BACKPACK_TIERS.length - 1, Math.max(0, this.upgrades.backpack - 1))];
+  }
+
+  getVacuumStats() {
+    const lv = Math.max(1, Math.min(VACUUM_TIERS.length - 1, this.upgrades.vacuum || 1));
+    return VACUUM_TIERS[lv];
+  }
+
+  getAutoCarverStats() {
+    const lv = Math.max(0, Math.min(AUTOCARVER_TIERS.length - 1, this.upgrades.autoCarver || 0));
+    return AUTOCARVER_TIERS[lv];
+  }
+
   getSledStats() {
     return SLED_TIERS[Math.min(SLED_TIERS.length - 1, Math.max(0, this.upgrades.sled - 1))];
   }
 
   getCarryCapacity() {
-    return this.getPickaxeStats().carryCap;
+    return this.getBackpackStats().capacity;
   }
 }
 
@@ -68,17 +102,20 @@ class PharaohMonolithApp {
     this.sceneManager = new SceneManager(this.canvas);
     this.pyramid = new PyramidBuilder(this.sceneManager.scene);
     this.physics = new PhysicsSystem(this.sceneManager, this.pyramid, this.audio);
+    this.autoCarver = new AutoCarverMachine(this.sceneManager, this.physics, this.audio);
 
     this.interaction = new InteractionLoop({
       sceneManager: this.sceneManager,
       pyramidBuilder: this.pyramid,
       physics: this.physics,
+      autoCarver: this.autoCarver,
       audio: this.audio,
       gameState: this.state,
       callbacks: {
         onStatsChanged: () => this.refreshHud(),
         onToast: (msg) => this.showToast(msg),
-        onActionContextChanged: (ctx, placeMode) => this.updateActionControls(ctx, placeMode)
+        onActionContextChanged: (ctx, placeMode, vacuumMode) => this.updateActionControls(ctx, placeMode, vacuumMode),
+        onSelectTool: (toolId) => this.selectTool(toolId)
       }
     });
 
@@ -110,9 +147,13 @@ class PharaohMonolithApp {
           this.applyUpgradeStats();
           this.saveGame();
           if (evt === 'SANDBOX') {
-            this.showToast(this.state.sandbox ? 'Sandbox Mode Enabled (Unlimited Blocks)' : 'Sandbox Mode Disabled');
+            this.showToast(this.state.sandbox ? 'Sandbox Mode Enabled (Unlimited Blocks & Free Tools)' : 'Sandbox Mode Disabled');
+          } else if (evt === 'UNLOCK_VACUUM') {
+            this.showToast('Block Vacuum & Launcher Cannon Unlocked! Equipped in Hotbar.');
+          } else if (evt === 'UNLOCK_CARVER') {
+            this.showToast('Automatic Stone-Carving Machine Ready! Tap PLACE SAW on desert sand.');
           } else if (evt === 'UPGRADE') {
-            this.showToast('Tool Upgraded!');
+            this.showToast('Equipment Upgraded!');
           }
         }
         this.refreshHud();
@@ -128,7 +169,7 @@ class PharaohMonolithApp {
     this.loadGame();
     this.applyUpgradeStats();
 
-    // Bind Menu, HUD, Joystick & Action Seal controls
+    // Bind Menu, HUD, Hotbar, Joystick & Action Seal controls
     this._bindUI();
     this.setMode('MENU');
     this.refreshHud();
@@ -142,7 +183,7 @@ class PharaohMonolithApp {
       if (document.visibilityState === 'hidden') this.saveGame(true);
     });
 
-    // Expose inspection hook for QA & verification
+    // Inspection hook for QA & automated verification
     window.__PHARAOH_GAME__ = {
       app: this,
       getMode: () => this.state.mode,
@@ -225,6 +266,15 @@ class PharaohMonolithApp {
       this.upgradesDrawer.open();
     });
 
+    // Quick-Switch Tool Hotbar slots
+    document.querySelectorAll('#tool-hotbar .hotbar-slot').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.audio.unlock();
+        this.selectTool(btn.dataset.tool);
+      });
+    });
+
     // Bottom-Left Floating Virtual Thumbstick
     this.interaction.bindJoystickElement(
       document.getElementById('joystick-zone'),
@@ -232,7 +282,7 @@ class PharaohMonolithApp {
       document.getElementById('joystick-knob')
     );
 
-    // Bottom-Right Terracotta Circular Action Seal (supports tap & continuous hold!)
+    // Bottom-Right Terracotta Circular Action Seal
     const sealBtn = document.getElementById('btn-action');
     const pressSeal = (e) => {
       e.preventDefault();
@@ -253,17 +303,45 @@ class PharaohMonolithApp {
       if (sealBtn.classList.contains('pressed')) releaseSeal();
     });
 
-    // Secondary contextual pills: PULL SLED & Mode: PLACE / REMOVE
+    // Contextual pills: PULL SLED, VACUUM SUCTION/SPIT, & Mode: PLACE / REMOVE
     document.getElementById('btn-pull-sled').addEventListener('click', (e) => {
       e.stopPropagation();
       this.audio.unlock();
       this.interaction.togglePullSled();
     });
 
+    document.getElementById('btn-vacuum-mode').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.interaction.toggleVacuumMode();
+    });
+
     document.getElementById('btn-place-mode').addEventListener('click', (e) => {
       e.stopPropagation();
       this.interaction.togglePlaceMode();
     });
+  }
+
+  selectTool(toolId) {
+    this.audio.playUiClick();
+
+    if (toolId === 'vacuum' && this.state.upgrades.vacuum <= 0) {
+      this.showToast('Unlock the Block Vacuum & Launcher in Tools!');
+      this.state.modalOpen = true;
+      this.upgradesDrawer.open();
+      return;
+    }
+
+    if (toolId === 'carver' && this.state.upgrades.autoCarver <= 0) {
+      this.showToast('Unlock the Automatic Stone-Carving Machine in Tools!');
+      this.state.modalOpen = true;
+      this.upgradesDrawer.open();
+      return;
+    }
+
+    this.state.activeTool = toolId;
+    this.interaction.actionHeld = false;
+    this.refreshHud();
   }
 
   setMode(newMode) {
@@ -274,10 +352,15 @@ class PharaohMonolithApp {
     if (newMode === 'PLAYING') {
       this.interaction.actionHeld = false;
       this.refreshHud();
-      this.updateActionControls(this.interaction.currentAction, this.interaction.placeMode);
+      this.updateActionControls(
+        this.interaction.currentAction,
+        this.interaction.placeMode,
+        this.interaction.vacuumMode
+      );
     } else {
       this.interaction.actionHeld = false;
       this.interaction.vmRoot.visible = false;
+      this.autoCarver.hideGhost();
       for (const s of this.interaction.ghostSlots) s.group.visible = false;
       this.refreshHud();
     }
@@ -287,6 +370,12 @@ class PharaohMonolithApp {
     const sledStats = this.state.getSledStats();
     this.physics.sled.maxCapacity = sledStats.capacity;
     this.physics.sled.speedBoost = sledStats.speedBoost;
+
+    const acStats = this.state.getAutoCarverStats();
+    if (acStats.level > 0) {
+      this.autoCarver.applyTierStats(acStats);
+    }
+
     this.audio.setMuted(this.state.settings.muted);
     this.audio.setVolume(this.state.settings.volume);
   }
@@ -296,15 +385,40 @@ class PharaohMonolithApp {
     const layer = Math.max(1, this.pyramid.highestLayer);
     const sled = this.physics.sled;
     const inv = this.state.inventory;
+    const carryCap = this.state.getCarryCapacity();
+    const carriedTotal = inv.rough + inv.carved;
 
-    // 2-Row Top Bar
+    // 2-Row Top Bar with Backpack Slot Counter
     document.getElementById('hud-blocks').textContent = `${placed.toLocaleString()} / ${TOTAL_BLOCKS.toLocaleString()}`;
     document.getElementById('hud-layer').textContent = `${layer} / 144`;
     document.getElementById('hud-deben').textContent = `🪙 ${this.state.deben.toLocaleString()}`;
     document.getElementById('hud-sound').textContent = this.state.settings.muted ? '🔇' : '🔊';
     document.getElementById('hud-carry').textContent = this.state.sandbox
-      ? `∞ SANDBOX · 🛷${sled.blocksCount}/${sled.maxCapacity}`
-      : `🪨${inv.rough} 🧱${inv.carved} 🛷${sled.blocksCount}/${sled.maxCapacity}`;
+      ? `∞ · 🎒${carryCap} 🛷${sled.blocksCount}`
+      : `🎒${carriedTotal}/${carryCap} 🪨${inv.rough} 🧱${inv.carved} 🛷${sled.blocksCount}`;
+
+    // Sync Quick Tool Hotbar slots & live labels
+    const pStats = this.state.getPickaxeStats();
+    document.getElementById('slot-drill-label').textContent =
+      pStats.toolKind === 'jackhammer' ? 'Jackham' : (pStats.toolKind === 'drill' ? 'Drill' : 'Pickaxe');
+
+    const vacUnlocked = this.state.upgrades.vacuum > 0;
+    const vacSlot = document.getElementById('slot-vacuum');
+    vacSlot.classList.toggle('locked', !vacUnlocked);
+    document.getElementById('slot-vacuum-label').textContent = vacUnlocked
+      ? (this.interaction.vacuumMode === 'SUCTION' ? 'Vac:In' : 'Vac:Spit')
+      : 'Vacuum 🔒';
+
+    const acUnlocked = this.state.upgrades.autoCarver > 0;
+    const acSlot = document.getElementById('slot-carver');
+    acSlot.classList.toggle('locked', !acUnlocked);
+    document.getElementById('slot-carver-label').textContent = !acUnlocked
+      ? 'Carver 🔒'
+      : (this.autoCarver.placed ? `Saw ${this.autoCarver.inputQueue}/${this.autoCarver.outputStack}` : 'Place Saw');
+
+    document.querySelectorAll('#tool-hotbar .hotbar-slot').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tool === this.state.activeTool);
+    });
 
     // Immortal Vizier badge on Menu
     document.getElementById('menu-vizier-ribbon')
@@ -330,17 +444,26 @@ class PharaohMonolithApp {
           : `${pinned.progress.cur.toLocaleString()}/${pinned.progress.max.toLocaleString()}`;
     }
 
-    // Keep Mode pill synced with brush selection
-    this.updateActionControls(this.interaction.currentAction, this.interaction.placeMode);
+    this.updateActionControls(
+      this.interaction.currentAction,
+      this.interaction.placeMode,
+      this.interaction.vacuumMode
+    );
   }
 
-  updateActionControls(ctx, placeMode) {
+  updateActionControls(ctx, placeMode, vacuumMode = 'SUCTION') {
     document.getElementById('action-seal-icon').textContent = ACTION_ICONS[ctx.icon] || '⛏️';
     document.getElementById('action-seal-label').textContent = ctx.label;
 
     const sledPill = document.getElementById('btn-pull-sled');
     sledPill.classList.toggle('hidden', !ctx.canSledToggle);
     sledPill.textContent = this.physics.sled.isTowed ? '🛷 RELEASE SLED' : '🛷 PULL SLED';
+
+    const vacPill = document.getElementById('btn-vacuum-mode');
+    vacPill.classList.toggle('hidden', !ctx.showVacuumToggle);
+    vacPill.classList.toggle('vacuum-suction', vacuumMode === 'SUCTION');
+    vacPill.classList.toggle('vacuum-spit', vacuumMode === 'SPIT');
+    vacPill.textContent = vacuumMode === 'SUCTION' ? '🌀 Mode: SUCTION' : '🔥 Mode: SPIT';
 
     const modePill = document.getElementById('btn-place-mode');
     modePill.classList.toggle('hidden', !ctx.showModeToggle);
@@ -386,7 +509,7 @@ class PharaohMonolithApp {
               <div class="upg-stats">
                 Blocks Laid: <b>${this.pyramid.placedCount.toLocaleString()} / 1,005,840</b><br/>
                 Highest Layer: <b>${Math.max(1, this.pyramid.highestLayer)} / 144</b> · Deben: <b>🪙 ${this.state.deben.toLocaleString()}</b><br/>
-                Full Sled Deliveries (No Sandbox): <b>${this.state.stats.sledDeliveriesNoSandbox} / 500</b>
+                Backpack Capacity: <b>${this.state.getCarryCapacity()} slots</b> · Full Sleds: <b>${this.state.stats.sledDeliveriesNoSandbox} / 500</b>
               </div>
               <button class="upg-buy-btn" id="opt-save-now">💾 SAVE NOW (LOCAL STORAGE)</button>
               <button class="opt-danger-btn" id="opt-reset-btn">
@@ -456,10 +579,11 @@ class PharaohMonolithApp {
       const p = this.physics.player;
       const s = this.physics.sled;
       const payload = {
-        v: 1,
+        v: 2,
         deben: this.state.deben,
         sandbox: this.state.sandbox,
         selectedBrush: this.state.selectedBrush,
+        activeTool: this.state.activeTool,
         inventory: this.state.inventory,
         upgrades: this.state.upgrades,
         claimedQuests: this.state.claimedQuests,
@@ -467,6 +591,7 @@ class PharaohMonolithApp {
         settings: this.state.settings,
         player: { x: p.position.x, y: p.position.y, z: p.position.z, yaw: p.yaw, pitch: p.pitch },
         sled: { x: s.position.x, y: s.position.y, z: s.position.z, yaw: s.yaw, blocksCount: s.blocksCount },
+        autoCarver: this.autoCarver.serialize(),
         blocksRle: this.pyramid.serializePlacedBlocks()
       };
       localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
@@ -482,13 +607,21 @@ class PharaohMonolithApp {
       const raw = localStorage.getItem(SAVE_KEY);
       if (!raw) return;
       const data = JSON.parse(raw);
-      if (!data || data.v !== 1) return;
+      if (!data || (data.v !== 1 && data.v !== 2)) return;
 
       this.state.deben = data.deben ?? 0;
       this.state.sandbox = !!data.sandbox;
       this.state.selectedBrush = data.selectedBrush || '1x1';
+      this.state.activeTool = data.activeTool || 'hands';
       if (data.inventory) Object.assign(this.state.inventory, data.inventory);
-      if (data.upgrades) Object.assign(this.state.upgrades, data.upgrades);
+      if (data.upgrades) {
+        Object.assign(this.state.upgrades, data.upgrades);
+        // Clamp pickaxe safely to 3-tier Rock-Breaker/Drill line if migrating from v1
+        this.state.upgrades.pickaxe = Math.min(PICKAXE_TIERS.length, Math.max(1, this.state.upgrades.pickaxe || 1));
+        this.state.upgrades.backpack = Math.min(BACKPACK_TIERS.length, Math.max(1, this.state.upgrades.backpack || 1));
+        this.state.upgrades.vacuum = Math.min(VACUUM_TIERS.length - 1, Math.max(0, this.state.upgrades.vacuum || 0));
+        this.state.upgrades.autoCarver = Math.min(AUTOCARVER_TIERS.length - 1, Math.max(0, this.state.upgrades.autoCarver || 0));
+      }
       if (Array.isArray(data.claimedQuests)) this.state.claimedQuests = data.claimedQuests;
       if (data.stats) Object.assign(this.state.stats, data.stats);
       if (data.settings) Object.assign(this.state.settings, data.settings);
@@ -496,14 +629,17 @@ class PharaohMonolithApp {
       if (data.player) {
         this.physics.player.position.set(data.player.x, data.player.y, data.player.z);
         this.physics.player.visualY = data.player.y;
-        this.physics.player.yaw = data.player.yaw ?? 0;
-        this.physics.player.pitch = data.player.pitch ?? -0.05;
+        this.physics.player.yaw = data.player.yaw ?? 0.16;
+        this.physics.player.pitch = data.player.pitch ?? -0.06;
       }
       if (data.sled) {
         this.physics.sled.position.set(data.sled.x, data.sled.y, data.sled.z);
         this.physics.sled.yaw = data.sled.yaw ?? Math.PI;
         this.physics.sled.blocksCount = data.sled.blocksCount ?? 0;
         this.physics.syncSledCargoVisuals();
+      }
+      if (data.autoCarver) {
+        this.autoCarver.deserialize(data.autoCarver);
       }
       if (Array.isArray(data.blocksRle)) {
         this.pyramid.deserializePlacedBlocks(data.blocksRle);
@@ -517,6 +653,7 @@ class PharaohMonolithApp {
   resetSave() {
     localStorage.removeItem(SAVE_KEY);
     this.pyramid.clearAll();
+    this.autoCarver.deserialize(null);
     Object.assign(this.state, new GameState());
     this.physics.player.position.set(-4, 0, 129.5);
     this.physics.player.visualY = 0;
@@ -538,7 +675,6 @@ class PharaohMonolithApp {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
     this.lastTime = now;
 
-    // Track rolling FPS
     this._fpsFrames++;
     this._fpsAccum += dt;
     if (this._fpsAccum >= 0.5) {
