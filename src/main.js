@@ -3,8 +3,11 @@ import { SceneManager } from './engine/SceneManager.js';
 import { PyramidBuilder, TOTAL_BLOCKS } from './engine/PyramidBuilder.js';
 import { PhysicsSystem } from './physics/PhysicsSystem.js';
 import { AutoCarverMachine } from './gameplay/AutoCarverMachine.js';
+import { CargoTruck } from './vehicles/CargoTruck.js';
+import { VillageBuilder, FUEL_TYPES } from './world/VillageBuilder.js';
 import { InteractionLoop } from './gameplay/InteractionLoop.js';
 import { QuestCodex } from './ui/QuestCodex.js';
+import { RadialToolWheel } from './ui/RadialToolWheel.js';
 import {
   UpgradesDrawer,
   PICKAXE_TIERS,
@@ -29,7 +32,12 @@ const ACTION_ICONS = {
   vacuum: '🌀',
   spit: '🔥',
   carver: '⚙️',
-  compass: '𓂀'
+  compass: '𓂀',
+  door: '🚪',
+  light: '💡',
+  fuel: '⛽',
+  keys: '🔑',
+  hands: '🤲'
 };
 
 class GameState {
@@ -39,7 +47,7 @@ class GameState {
     this.deben = 0;
     this.sandbox = false;
     this.selectedBrush = '1x1';
-    this.activeTool = 'hands'; // 'hands' | 'drill' | 'vacuum' | 'carver'
+    this.activeTool = 'hands'; // 'hands' | 'drill' | 'vacuum' | 'carver' | 'truck_keys'
     this.inventory = { rough: 0, carved: 0 };
     this.upgrades = {
       pickaxe: 1,
@@ -103,20 +111,40 @@ class PharaohMonolithApp {
     this.pyramid = new PyramidBuilder(this.sceneManager.scene);
     this.physics = new PhysicsSystem(this.sceneManager, this.pyramid, this.audio);
     this.autoCarver = new AutoCarverMachine(this.sceneManager, this.physics, this.audio);
+    this.truck = new CargoTruck(this.sceneManager, this.physics, this.audio);
+    this.village = new VillageBuilder(this.sceneManager, this.physics, this.audio);
 
     this.interaction = new InteractionLoop({
       sceneManager: this.sceneManager,
       pyramidBuilder: this.pyramid,
       physics: this.physics,
       autoCarver: this.autoCarver,
+      truck: this.truck,
+      village: this.village,
       audio: this.audio,
       gameState: this.state,
       callbacks: {
         onStatsChanged: () => this.refreshHud(),
         onToast: (msg) => this.showToast(msg),
         onActionContextChanged: (ctx, placeMode, vacuumMode) => this.updateActionControls(ctx, placeMode, vacuumMode),
-        onSelectTool: (toolId) => this.selectTool(toolId)
+        onSelectTool: (toolId) => this.selectTool(toolId),
+        onToggleWheel: () => this.radialWheel.toggle(),
+        onDrivingChanged: (driving) => this.setDrivingMode(driving),
+        onTruckHudTick: () => this.refreshDrivingHud(),
+        onTruckIgnition: () => this.handleTruckIgnition(),
+        onTruckLights: () => this.handleTruckLights(),
+        onTruckHandbrake: () => this.handleTruckHandbrake()
       }
+    });
+
+    // Sleek 5-Wedge Radial Tool Wheel ("Roue des Outils")
+    this.radialWheel = new RadialToolWheel({
+      triggerEl: document.getElementById('btn-radial-wheel'),
+      overlayEl: document.getElementById('radial-wheel-overlay'),
+      gameState: this.state,
+      autoCarver: this.autoCarver,
+      audio: this.audio,
+      onSelect: (toolId) => this.selectTool(toolId)
     });
 
     // Modals
@@ -149,7 +177,7 @@ class PharaohMonolithApp {
           if (evt === 'SANDBOX') {
             this.showToast(this.state.sandbox ? 'Sandbox Mode Enabled (Unlimited Blocks & Free Tools)' : 'Sandbox Mode Disabled');
           } else if (evt === 'UNLOCK_VACUUM') {
-            this.showToast('Block Vacuum & Launcher Cannon Unlocked! Equipped in Hotbar.');
+            this.showToast('Block Vacuum & Launcher Cannon Unlocked! Select it in Roue des Outils.');
           } else if (evt === 'UNLOCK_CARVER') {
             this.showToast('Automatic Stone-Carving Machine Ready! Tap PLACE SAW on desert sand.');
           } else if (evt === 'UPGRADE') {
@@ -169,7 +197,7 @@ class PharaohMonolithApp {
     this.loadGame();
     this.applyUpgradeStats();
 
-    // Bind Menu, HUD, Hotbar, Joystick & Action Seal controls
+    // Bind Menu, HUD, Radial Wheel, Driving Cockpit, Joystick & Action Seal controls
     this._bindUI();
     this.setMode('MENU');
     this.refreshHud();
@@ -186,6 +214,9 @@ class PharaohMonolithApp {
     // Inspection hook for QA & automated verification
     window.__PHARAOH_GAME__ = {
       app: this,
+      truck: this.truck,
+      village: this.village,
+      radialWheel: this.radialWheel,
       getMode: () => this.state.mode,
       getPlacedCount: () => this.pyramid.placedCount,
       getMaxInstances: () => this.pyramid.instancedMesh.instanceMatrix.count,
@@ -234,6 +265,7 @@ class PharaohMonolithApp {
     document.getElementById('hud-home').addEventListener('click', () => {
       this.audio.playUiClick();
       if (this.physics.sled.isTowed) this.physics.sled.isTowed = false;
+      if (this.truck.driverSeated) this.interaction.exitTruckCab();
       this.saveGame(true);
       this.setMode('MENU');
     });
@@ -249,12 +281,14 @@ class PharaohMonolithApp {
 
     document.getElementById('hud-quests').addEventListener('click', () => {
       this.audio.playUiClick();
+      this.radialWheel.close();
       this.state.modalOpen = true;
       this.codex.open();
     });
 
     document.getElementById('hud-pinned-quest').addEventListener('click', () => {
       this.audio.playUiClick();
+      this.radialWheel.close();
       const pinned = this.codex.getPinnedQuest();
       this.state.modalOpen = true;
       this.codex.open(pinned?.quest?.id || null);
@@ -262,17 +296,9 @@ class PharaohMonolithApp {
 
     document.getElementById('hud-upgrades').addEventListener('click', () => {
       this.audio.playUiClick();
+      this.radialWheel.close();
       this.state.modalOpen = true;
       this.upgradesDrawer.open();
-    });
-
-    // Quick-Switch Tool Hotbar slots
-    document.querySelectorAll('#tool-hotbar .hotbar-slot').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.audio.unlock();
-        this.selectTool(btn.dataset.tool);
-      });
     });
 
     // Bottom-Left Floating Virtual Thumbstick
@@ -303,7 +329,31 @@ class PharaohMonolithApp {
       if (sealBtn.classList.contains('pressed')) releaseSeal();
     });
 
-    // Contextual pills: PULL SLED, VACUUM SUCTION/SPIT, & Mode: PLACE / REMOVE
+    // Contextual pills: TRUCK ENTER, BED LOAD, FUEL TYPE, RETURN NOZZLE, PULL SLED, VACUUM, PLACE/REMOVE
+    document.getElementById('btn-enter-truck').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.interaction.enterTruckCab();
+    });
+
+    document.getElementById('btn-truck-bed-load').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.interaction.interactTruckCargoBed();
+    });
+
+    document.getElementById('btn-fuel-type').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.interaction.cycleFuelType();
+    });
+
+    document.getElementById('btn-return-nozzle').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.interaction.returnFuelNozzle();
+    });
+
     document.getElementById('btn-pull-sled').addEventListener('click', (e) => {
       e.stopPropagation();
       this.audio.unlock();
@@ -320,6 +370,141 @@ class PharaohMonolithApp {
       e.stopPropagation();
       this.interaction.togglePlaceMode();
     });
+
+    // Diegetic Cargo Truck Driving Cockpit Controls
+    document.getElementById('drv-ignition').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.handleTruckIgnition();
+    });
+
+    document.getElementById('drv-handbrake').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.handleTruckHandbrake();
+    });
+
+    document.getElementById('drv-lights').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.handleTruckLights();
+    });
+
+    document.getElementById('drv-door-l').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      const open = this.truck.toggleLeftDoor();
+      this.showToast(open ? 'Porte conducteur ouverte' : 'Porte conducteur fermée');
+      this.refreshDrivingHud();
+    });
+
+    document.getElementById('drv-door-r').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      const open = this.truck.toggleRightDoor();
+      this.showToast(open ? 'Porte passager ouverte' : 'Porte passager fermée');
+      this.refreshDrivingHud();
+    });
+
+    document.getElementById('drv-horn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.truck.honkAndFlash();
+    });
+
+    document.getElementById('drv-exit').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      this.interaction.exitTruckCab();
+    });
+
+    // Tactile Driving Pedals (Gas & Brake/Reverse)
+    const bindPedal = (id, prop) => {
+      const btn = document.getElementById(id);
+      const down = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.audio.unlock();
+        btn.classList.add('pressed');
+        this.interaction[prop] = true;
+      };
+      const up = (e) => {
+        if (e) e.stopPropagation();
+        btn.classList.remove('pressed');
+        this.interaction[prop] = false;
+      };
+      btn.addEventListener('touchstart', down, { passive: false });
+      btn.addEventListener('touchend', up, { passive: true });
+      btn.addEventListener('touchcancel', up, { passive: true });
+      btn.addEventListener('mousedown', down);
+      window.addEventListener('mouseup', () => {
+        if (btn.classList.contains('pressed')) up();
+      });
+    };
+    bindPedal('drv-gas', 'pedalGas');
+    bindPedal('drv-brake', 'pedalBrake');
+  }
+
+  setDrivingMode(driving) {
+    document.body.classList.toggle('driving-truck', driving);
+    document.getElementById('driving-hud').classList.toggle('hidden', !driving);
+    if (driving) {
+      this.radialWheel.close();
+      this.refreshDrivingHud();
+    } else {
+      this.interaction.pedalGas = false;
+      this.interaction.pedalBrake = false;
+      document.getElementById('drv-gas').classList.remove('pressed');
+      document.getElementById('drv-brake').classList.remove('pressed');
+      this.refreshHud();
+    }
+  }
+
+  refreshDrivingHud() {
+    if (!this.truck.driverSeated) return;
+    const kmh = Math.round(Math.abs(this.truck.speed) * 3.6);
+    const fuelPct = Math.round((this.truck.fuel / this.truck.maxFuel) * 100);
+    document.getElementById('drv-speed').textContent = `${kmh} km/h`;
+    document.getElementById('drv-fuel').textContent = `⛽ ${fuelPct}%`;
+    document.getElementById('drv-cargo').textContent = `🧱 ${this.truck.blocksCount}/${this.truck.maxCapacity}`;
+
+    const ignBtn = document.getElementById('drv-ignition');
+    ignBtn.textContent = `🔑 ${this.truck.getIgnitionLabel()}`;
+    ignBtn.classList.toggle('running', this.truck.engineRunning);
+
+    const hbBtn = document.getElementById('drv-handbrake');
+    hbBtn.textContent = this.truck.handbrake ? '🅿️ FREIN' : '🅿️ OFF';
+    hbBtn.classList.toggle('active', this.truck.handbrake);
+
+    document.getElementById('drv-lights').classList.toggle('active', this.truck.headlightsOn);
+    document.getElementById('drv-door-l').classList.toggle('active', this.truck.leftDoorOpen);
+    document.getElementById('drv-door-r').classList.toggle('active', this.truck.rightDoorOpen);
+  }
+
+  handleTruckIgnition() {
+    const res = this.truck.cycleIgnition();
+    if (res === 'NO_FUEL') {
+      this.showToast('Réservoir vide ! Allez à la Station-Essence.');
+    } else if (res === 'START') {
+      this.showToast('Moteur diesel démarré ! Desserrer le frein pour rouler.');
+    } else if (res === 'OFF') {
+      this.showToast('Contact coupé.');
+    } else {
+      this.showToast(`Contact: ${res}`);
+    }
+    this.refreshDrivingHud();
+  }
+
+  handleTruckHandbrake() {
+    const engaged = this.truck.toggleHandbrake();
+    this.showToast(engaged ? 'Frein à main serré' : 'Frein à main desserré');
+    this.refreshDrivingHud();
+  }
+
+  handleTruckLights() {
+    const on = this.truck.toggleHeadlights();
+    this.showToast(on ? 'Phares allumés' : 'Phares éteints');
+    this.refreshDrivingHud();
   }
 
   selectTool(toolId) {
@@ -358,6 +543,12 @@ class PharaohMonolithApp {
         this.interaction.vacuumMode
       );
     } else {
+      this.radialWheel.close();
+      if (this.truck.driverSeated) {
+        this.truck.driverSeated = false;
+        this.setDrivingMode(false);
+      }
+      this.audio.updateDieselEngine(false, 0, 0);
       this.interaction.actionHeld = false;
       this.interaction.vmRoot.visible = false;
       this.autoCarver.hideGhost();
@@ -394,31 +585,11 @@ class PharaohMonolithApp {
     document.getElementById('hud-deben').textContent = `🪙 ${this.state.deben.toLocaleString()}`;
     document.getElementById('hud-sound').textContent = this.state.settings.muted ? '🔇' : '🔊';
     document.getElementById('hud-carry').textContent = this.state.sandbox
-      ? `∞ · 🎒${carryCap} 🛷${sled.blocksCount}`
+      ? `∞ · 🎒${carryCap} 🚛${this.truck.blocksCount}`
       : `🎒${carriedTotal}/${carryCap} 🪨${inv.rough} 🧱${inv.carved} 🛷${sled.blocksCount}`;
 
-    // Sync Quick Tool Hotbar slots & live labels
-    const pStats = this.state.getPickaxeStats();
-    document.getElementById('slot-drill-label').textContent =
-      pStats.toolKind === 'jackhammer' ? 'Jackham' : (pStats.toolKind === 'drill' ? 'Drill' : 'Pickaxe');
-
-    const vacUnlocked = this.state.upgrades.vacuum > 0;
-    const vacSlot = document.getElementById('slot-vacuum');
-    vacSlot.classList.toggle('locked', !vacUnlocked);
-    document.getElementById('slot-vacuum-label').textContent = vacUnlocked
-      ? (this.interaction.vacuumMode === 'SUCTION' ? 'Vac:In' : 'Vac:Spit')
-      : 'Vacuum 🔒';
-
-    const acUnlocked = this.state.upgrades.autoCarver > 0;
-    const acSlot = document.getElementById('slot-carver');
-    acSlot.classList.toggle('locked', !acUnlocked);
-    document.getElementById('slot-carver-label').textContent = !acUnlocked
-      ? 'Carver 🔒'
-      : (this.autoCarver.placed ? `Saw ${this.autoCarver.inputQueue}/${this.autoCarver.outputStack}` : 'Place Saw');
-
-    document.querySelectorAll('#tool-hotbar .hotbar-slot').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.tool === this.state.activeTool);
-    });
+    // Sync Radial Tool Wheel ("Roue des Outils") badges & active tool trigger icon
+    this.radialWheel.sync();
 
     // Immortal Vizier badge on Menu
     document.getElementById('menu-vizier-ribbon')
@@ -454,6 +625,23 @@ class PharaohMonolithApp {
   updateActionControls(ctx, placeMode, vacuumMode = 'SUCTION') {
     document.getElementById('action-seal-icon').textContent = ACTION_ICONS[ctx.icon] || '⛏️';
     document.getElementById('action-seal-label').textContent = ctx.label;
+
+    const enterTruckPill = document.getElementById('btn-enter-truck');
+    enterTruckPill.classList.toggle('hidden', !ctx.showEnterTruck);
+
+    const bedLoadPill = document.getElementById('btn-truck-bed-load');
+    bedLoadPill.classList.toggle('hidden', !ctx.showTailgateBedLoad);
+    if (ctx.bedLoadLabel) bedLoadPill.textContent = ctx.bedLoadLabel;
+
+    const fuelPill = document.getElementById('btn-fuel-type');
+    fuelPill.classList.toggle('hidden', !ctx.showFuelTypeToggle);
+    const fInfo = FUEL_TYPES.find((f) => f.id === this.interaction.selectedFuelId) || FUEL_TYPES[0];
+    fuelPill.textContent = `⛽ ${fInfo.label}`;
+    fuelPill.classList.toggle('fuel-sans_plomb', fInfo.id === 'sans_plomb');
+    fuelPill.classList.toggle('fuel-ecolo', fInfo.id === 'ecolo');
+
+    const retNozzlePill = document.getElementById('btn-return-nozzle');
+    retNozzlePill.classList.toggle('hidden', !ctx.showReturnNozzle);
 
     const sledPill = document.getElementById('btn-pull-sled');
     sledPill.classList.toggle('hidden', !ctx.canSledToggle);
@@ -579,7 +767,7 @@ class PharaohMonolithApp {
       const p = this.physics.player;
       const s = this.physics.sled;
       const payload = {
-        v: 2,
+        v: 3,
         deben: this.state.deben,
         sandbox: this.state.sandbox,
         selectedBrush: this.state.selectedBrush,
@@ -591,6 +779,7 @@ class PharaohMonolithApp {
         settings: this.state.settings,
         player: { x: p.position.x, y: p.position.y, z: p.position.z, yaw: p.yaw, pitch: p.pitch },
         sled: { x: s.position.x, y: s.position.y, z: s.position.z, yaw: s.yaw, blocksCount: s.blocksCount },
+        truck: this.truck.serialize(),
         autoCarver: this.autoCarver.serialize(),
         blocksRle: this.pyramid.serializePlacedBlocks()
       };
@@ -607,7 +796,7 @@ class PharaohMonolithApp {
       const raw = localStorage.getItem(SAVE_KEY);
       if (!raw) return;
       const data = JSON.parse(raw);
-      if (!data || (data.v !== 1 && data.v !== 2)) return;
+      if (!data || (data.v !== 1 && data.v !== 2 && data.v !== 3)) return;
 
       this.state.deben = data.deben ?? 0;
       this.state.sandbox = !!data.sandbox;
@@ -638,6 +827,9 @@ class PharaohMonolithApp {
         this.physics.sled.blocksCount = data.sled.blocksCount ?? 0;
         this.physics.syncSledCargoVisuals();
       }
+      if (data.truck) {
+        this.truck.deserialize(data.truck);
+      }
       if (data.autoCarver) {
         this.autoCarver.deserialize(data.autoCarver);
       }
@@ -654,6 +846,14 @@ class PharaohMonolithApp {
     localStorage.removeItem(SAVE_KEY);
     this.pyramid.clearAll();
     this.autoCarver.deserialize(null);
+    if (this.truck.driverSeated) {
+      this.truck.driverSeated = false;
+      this.setDrivingMode(false);
+    }
+    this.truck.engineRunning = false;
+    this.truck.ignitionIndex = 0;
+    this.truck.speed = 0;
+    this.truck.deserialize({});
     Object.assign(this.state, new GameState());
     this.physics.player.position.set(-4, 0, 129.5);
     this.physics.player.visualY = 0;

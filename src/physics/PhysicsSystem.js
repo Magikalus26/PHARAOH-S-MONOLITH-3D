@@ -65,6 +65,18 @@ export class PhysicsSystem {
     // Scratch vectors
     this._tmpV1 = new THREE.Vector3();
     this._tmpV2 = new THREE.Vector3();
+
+    // External building walls & hinged door colliders (populated by VillageBuilder)
+    this.staticBoxes = [];
+    this.doorColliders = [];
+  }
+
+  registerStaticBox(minX, maxX, minZ, maxZ, maxY = 5.0) {
+    this.staticBoxes.push({ minX, maxX, minZ, maxZ, maxY });
+  }
+
+  registerDoorCollider(doorEntry) {
+    this.doorColliders.push(doorEntry);
   }
 
   _initQuarryRockPool() {
@@ -508,6 +520,30 @@ export class PhysicsSystem {
       return true;
     }
 
+    // 1b. Village walls, furniture & closed hinged doors
+    for (let i = 0; i < this.staticBoxes.length; i++) {
+      const b = this.staticBoxes[i];
+      if (
+        px + radius > b.minX && px - radius < b.maxX &&
+        pz + radius > b.minZ && pz - radius < b.maxZ &&
+        footY < b.maxY
+      ) {
+        return true;
+      }
+    }
+
+    for (let i = 0; i < this.doorColliders.length; i++) {
+      const d = this.doorColliders[i];
+      if (!d.isClosed()) continue;
+      if (
+        px + radius > d.minX && px - radius < d.maxX &&
+        pz + radius > d.minZ && pz - radius < d.maxZ &&
+        footY < d.maxY
+      ) {
+        return true;
+      }
+    }
+
     // 2. O(1) Uint8Array check against the 144-layer pyramid grid
     const minY = Math.max(0, Math.floor((footY + 0.08) / BLOCK_SIZE));
     const maxY = Math.min(PYRAMID_LAYERS - 1, Math.floor((footY + this.player.height - 0.08) / BLOCK_SIZE));
@@ -528,6 +564,12 @@ export class PhysicsSystem {
       }
     }
     return false;
+  }
+
+  /** Fast vehicle collision check against quarry, bench, pyramid blocks, and village buildings */
+  collidesVehicleAt(cx, cz, radius = 1.85) {
+    if (cx < -118 || cx > 132 || cz < -118 || cz > 382) return true;
+    return this._collidesAt(cx, 0.2, cz, radius);
   }
 
   /**
@@ -631,8 +673,8 @@ export class PhysicsSystem {
       const nx = p.position.x + dx;
       const nz = p.position.z + dz;
 
-      // Stay inside the playable Giza plateau bounds
-      if (nx < -130 || nx > 142 || nz < -130 || nz > 152) return;
+      // Stay inside the playable Giza plateau, desert road & village bounds
+      if (nx < -130 || nx > 142 || nz < -130 || nz > 396) return;
 
       // Check ramp elevation at destination first
       const rampY = this.getRampHeightAt(nx, nz);
@@ -776,7 +818,7 @@ export class PhysicsSystem {
     const hitsQuarry = nextX > qb.minX - 1.4 && nextX < qb.maxX + 1.4 && nextZ > qb.minZ - 1.4 && nextZ < qb.maxZ + 1.4;
     const hitsBench = nextX > bb.minX - 1.3 && nextX < bb.maxX + 1.3 && nextZ > bb.minZ - 1.3 && nextZ < bb.maxZ + 1.3;
 
-    if (!hitsQuarry && !hitsBench && nextX > -126 && nextX < 136 && nextZ > -126 && nextZ < 146) {
+    if (!hitsQuarry && !hitsBench && nextX > -126 && nextX < 136 && nextZ > -126 && nextZ < 388) {
       s.position.x = nextX;
       s.position.z = nextZ;
     } else {

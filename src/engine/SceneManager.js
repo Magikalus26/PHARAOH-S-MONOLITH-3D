@@ -130,7 +130,7 @@ export class SceneManager {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0xf2cfa0, 0.0012);
+    this.scene.fog = new THREE.FogExp2(0xf2cfa0, 0.00095);
 
     // Bake lightweight stylized Golden-Hour Desert PMREM Environment Map for realistic PBR sheen
     this.envMap = createDesertEnvMap(this.renderer);
@@ -143,7 +143,7 @@ export class SceneManager {
       64,
       window.innerWidth / Math.max(1, window.innerHeight),
       0.15,
-      980
+      1250
     );
 
     // Shared High-Definition 512x512 Procedural PBR Materials
@@ -294,7 +294,7 @@ export class SceneManager {
   }
 
   _buildSkyDome() {
-    const skyGeo = new THREE.SphereGeometry(840, 32, 20);
+    const skyGeo = new THREE.SphereGeometry(1050, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -345,25 +345,35 @@ export class SceneManager {
 
   /**
    * Sculpted multi-layered desert dunes outside the level Giza construction plaza,
-   * shaded with vertex-color ochre/terracotta dune warmth and micro-sparkle sand PBR.
+   * road corridor, gas station forecourt, and visitable village plateau.
    */
   _buildDesertTerrain() {
-    const size = 940;
-    const segs = 88;
+    const size = 1280;
+    const segs = 96;
     const geo = new THREE.PlaneGeometry(size, size, segs, segs);
     geo.rotateX(-Math.PI / 2);
+    geo.translate(0, 0, 110);
 
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
+
+    const boxDist = (x, z, minX, maxX, minZ, maxZ) => {
+      const dx = x < minX ? minX - x : (x > maxX ? x - maxX : 0);
+      const dz = z < minZ ? minZ - z : (z > maxZ ? z - maxZ : 0);
+      return Math.hypot(dx, dz);
+    };
 
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
 
-      // Keep Giza construction plateau completely flat (y = 0) for exact 144x144 placement & sled
-      const distX = Math.max(0, Math.abs(x) - 128);
-      const distZ = z > 158 ? z - 158 : (z < -128 ? -128 - z : 0);
-      const flatBlend = Math.min(1, Math.hypot(distX, distZ) / 42);
+      // Keep Pyramid + Plaza, Connecting Desert Road, Gas Station, and Village Plateau 100% flat (y = 0)
+      const dPlaza = boxDist(x, z, -128, 128, -128, 162);
+      const dRoad = boxDist(x, z, 0, 40, 130, 265);
+      const dGas = boxDist(x, z, 20, 96, 198, 256);
+      const dVillage = boxDist(x, z, -44, 86, 248, 376);
+      const minFlatDist = Math.min(dPlaza, dRoad, dGas, dVillage);
+      const flatBlend = Math.min(1, minFlatDist / 38);
       const smoothBlend = flatBlend * flatBlend * (3 - 2 * flatBlend);
 
       // Nile riverbed depression along East flank
@@ -384,7 +394,6 @@ export class SceneManager {
       // Stylized vertex tint: sunlit golden crests, warm ochre troughs, fertile greenish Nile bank
       let r = 1.0, g = 0.98, b = 0.94;
       if (nileMask > 0.01 && nileMask < 0.35) {
-        // Fertile damp sandy riverbank edge
         r = 0.86; g = 0.88; b = 0.72;
       } else if (y > 0.5) {
         const crest = Math.min(1, y / 14);
@@ -411,7 +420,7 @@ export class SceneManager {
    */
   _buildNileAndOasis() {
     // 1. Shimmering animated Nile Water Shader reflecting the golden sky
-    const nileGeo = new THREE.PlaneGeometry(82, 880, 16, 48);
+    const nileGeo = new THREE.PlaneGeometry(82, 1220, 16, 48);
     nileGeo.rotateX(-Math.PI / 2);
     this.nileUniforms = {
       uTime: { value: 0 },
@@ -474,7 +483,7 @@ export class SceneManager {
       `
     });
     const nile = new THREE.Mesh(nileGeo, nileMat);
-    nile.position.set(202, -0.45, 0);
+    nile.position.set(202, -0.45, 110);
     this.scene.add(nile);
 
     // 2. Fertile green-gold oasis riverbank & grass tufts
@@ -483,19 +492,24 @@ export class SceneManager {
       roughness: 0.92,
       metalness: 0.01
     });
-    const westBank = new THREE.Mesh(new THREE.PlaneGeometry(20, 840), bankMat);
+    const westBank = new THREE.Mesh(new THREE.PlaneGeometry(20, 1180), bankMat);
     westBank.rotation.x = -Math.PI / 2;
-    westBank.position.set(157, 0.04, 0);
+    westBank.position.set(157, 0.04, 110);
     westBank.receiveShadow = true;
     this.scene.add(westBank);
 
-    // 3. Detailed Date Palm Clusters via 3 InstancedMeshes (460 meshes -> 3 draw calls for locked 60 FPS!)
+    // 3. Detailed Date Palm Clusters via 3 InstancedMeshes (locked 60 FPS!)
     const palmCoords = [
       [152, 132], [156, 114], [148, 96], [155, 76], [150, 52],
       [158, 28], [149, 4], [154, -24], [150, -52], [156, -84],
       [146, 146], [134, 144], [122, 150], [98, 148],
       [42, 132], [47, 126], [39, 119],
-      [-46, 134], [-54, 127], [-42, 144]
+      [-46, 134], [-54, 127], [-42, 144],
+      // Desert road & village oasis palms
+      [4, 168], [32, 178], [4, 198], [32, 206],
+      [-26, 258], [-28, 292], [-26, 336],
+      [62, 260], [64, 304], [60, 342],
+      [88, 214], [90, 244]
     ];
 
     const trunkMat = new THREE.MeshStandardMaterial({

@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { BLOCK_SIZE, PYRAMID_LAYERS, createBeveledBlockGeometry } from '../engine/PyramidBuilder.js';
+import { FUEL_TYPES } from '../world/VillageBuilder.js';
 
 const BASE_RAYCAST_RANGE = 8.5;
 const VACUUM_RAYCAST_RANGE = 13.0;
-const ANIM_DURATION = 0.28; // Smooth cubic ease-out pickup / placement / attach animations
+const ANIM_DURATION = 0.28;
 
 function easeOutCubic(t) {
   const u = 1 - Math.max(0, Math.min(1, t));
@@ -11,13 +12,15 @@ function easeOutCubic(t) {
 }
 
 export class InteractionLoop {
-  constructor({ sceneManager, pyramidBuilder, physics, autoCarver, audio, gameState, callbacks }) {
+  constructor({ sceneManager, pyramidBuilder, physics, autoCarver, truck, village, audio, gameState, callbacks }) {
     this.sceneManager = sceneManager;
     this.scene = sceneManager.scene;
     this.camera = sceneManager.camera;
     this.pyramid = pyramidBuilder;
     this.physics = physics;
     this.autoCarver = autoCarver;
+    this.truck = truck;
+    this.village = village;
     this.audio = audio;
     this.state = gameState;
     this.callbacks = callbacks;
@@ -29,6 +32,12 @@ export class InteractionLoop {
     this.joyOrigin = { x: 0, y: 0 };
     this.joyVec = { x: 0, y: 0 };
 
+    // Touch driving pedals (when seated in truck)
+    this.pedalGas = false;
+    this.pedalBrake = false;
+    this.driverLookYaw = 0;   // free head look inside cab relative to truck forward
+    this.driverLookPitch = -0.14;
+
     this.lookTouchId = null;
     this.lookLast = { x: 0, y: 0 };
     this.mouseDragging = false;
@@ -39,7 +48,25 @@ export class InteractionLoop {
     this.vacuumMode = 'SUCTION';  // 'SUCTION' | 'SPIT'
     this.wantsJump = false;
 
-    // Smooth 0.3s sled attach lerp state (zero teleporting!)
+    // Gas Station active refueling state
+    this.activePump = null;
+    this.selectedFuelId = 'gazole'; // 'gazole' | 'sans_plomb' | 'ecolo'
+
+    // Multi-phase Pickaxe & Tool Procedural Animation state
+    this.pickAnim = {
+      phase: 'idle', // 'idle' | 'windup' | 'strike' | 'hitstop' | 'recover'
+      t: 0,
+      pendingImpact: null
+    };
+    this.handReachT = 0;
+    this.vacRecoilT = 0;
+    this.keyJingleT = 0;
+    this.drillSpin = 0;
+    this.drillVibe = 0;
+    this.vacSpin = 0;
+    this.vacVortexUniforms = { uTime: { value: 0 }, uIntensity: { value: 0 } };
+
+    // Smooth 0.3s sled attach lerp state
     this.sledAttachLerp = {
       active: false,
       t: 0,
@@ -49,33 +76,37 @@ export class InteractionLoop {
       targetYaw: 0
     };
 
-    // Active animated flying blocks (pickup / vacuum / launch / placement arc)
+    // Active animated flying blocks
     this.flyingBlocks = [];
     this._flyGeoCarved = createBeveledBlockGeometry(BLOCK_SIZE * 0.96, 0.12);
     this._flyGeoRough = new THREE.DodecahedronGeometry(0.40, 0);
 
-    // Current raycast target, carver placement preview, & contextual action
+    // Current context & targets
     this.rayResult = null;
     this.carverPreview = { x: 0, z: 0, yaw: 0, valid: false };
+    this.nearDoor = null;
+    this.nearSwitch = null;
+    this.nearPump = null;
+    this.nearTruckPart = null;
+
     this.currentAction = {
       id: 'NONE',
       label: 'MINE',
       icon: 'pickaxe',
       canSledToggle: false,
       showModeToggle: false,
-      showVacuumToggle: false
+      showVacuumToggle: false,
+      showEnterTruck: false,
+      showFuelTypeToggle: false,
+      showReturnNozzle: false,
+      showTailgateBedLoad: false,
+      bedLoadLabel: ''
     };
     this.sledLoadedAtCamp = false;
 
-    // First-person viewmodels & ghost wireframe preview pool (up to 25 blocks for 5x5 brush)
-    this.drillSpin = 0;
-    this.drillVibe = 0;
-    this.vacSpin = 0;
-    this.vacVortexUniforms = { uTime: { value: 0 }, uIntensity: { value: 0 } };
     this._buildFirstPersonViewmodels();
     this._buildGhostPreviewPool();
 
-    // Scratch vectors
     this._rayOrigin = new THREE.Vector3();
     this._rayDir = new THREE.Vector3();
     this._tmpV = new THREE.Vector3();
@@ -112,10 +143,15 @@ export class InteractionLoop {
       roughness: 0.2,
       metalness: 0.3
     });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xc98b5b, roughness: 0.78 });
+    const cuffMat = new THREE.MeshStandardMaterial({ color: 0xf4e4c1, roughness: 0.88 });
 
     // =========================================================================
-    // 1. TIER 1: SCULPTED COPPER PICKAXE
+    // 1. TIER 1: SCULPTED COPPER PICKAXE (with wrist-pivot group for weighty swing!)
     // =========================================================================
+    this.vmPickaxePivot = new THREE.Group();
+    this.vmPickaxePivot.position.set(0.28, -0.32, -0.74);
+
     this.vmPickaxe = new THREE.Group();
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.028, 0.64, 10), wood);
     shaft.position.set(0, -0.04, 0);
@@ -159,9 +195,9 @@ export class InteractionLoop {
     collar.position.set(0, 0.265, 0);
     this.vmPickaxe.add(collar);
 
-    this.vmPickaxe.position.set(0.28, -0.32, -0.78);
-    this.vmPickaxe.rotation.set(0.22, -0.44, 0.22);
-    this.vmRoot.add(this.vmPickaxe);
+    this.vmPickaxe.rotation.set(0.18, -0.42, 0.20);
+    this.vmPickaxePivot.add(this.vmPickaxe);
+    this.vmRoot.add(this.vmPickaxePivot);
 
     // =========================================================================
     // 2. TIER 2: HEAVY BRONZE QUARRY DRILL / AUGER
@@ -176,7 +212,6 @@ export class InteractionLoop {
     drillBand.position.z = -0.05;
     this.vmDrill.add(drillBand);
 
-    // Twin leather side handles
     for (const sx of [-0.125, 0.125]) {
       const h = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.14, 8), leatherMat);
       h.rotation.z = Math.PI * 0.5;
@@ -184,7 +219,6 @@ export class InteractionLoop {
       this.vmDrill.add(h);
     }
 
-    // Spinning side brass gear
     this.vmDrillGear = new THREE.Group();
     this.vmDrillGear.position.set(-0.095, 0.02, -0.02);
     const gearRing = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.012, 6, 12), gold);
@@ -198,7 +232,6 @@ export class InteractionLoop {
     }
     this.vmDrill.add(this.vmDrillGear);
 
-    // Rotating helical copper auger drill bit
     this.vmDrillAuger = new THREE.Group();
     this.vmDrillAuger.position.set(0, 0, -0.18);
     const bitCore = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.36, 8), copperBladeMat);
@@ -227,13 +260,11 @@ export class InteractionLoop {
     jBody.rotation.x = Math.PI * 0.5;
     this.vmJackhammer.add(jBody);
 
-    // Glowing ancient-tech lapis pneumatic pressure chamber
     const jCore = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.18, 10), lapisGlowMat);
     jCore.rotation.x = Math.PI * 0.5;
     jCore.position.set(0, 0.055, -0.03);
     this.vmJackhammer.add(jCore);
 
-    // Golden cooling fins & twin leather T-bar handles
     for (let i = 0; i < 4; i++) {
       const fin = new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.102, 0.022, 10), copperBladeMat);
       fin.rotation.x = Math.PI * 0.5;
@@ -250,11 +281,9 @@ export class InteractionLoop {
     const jGear = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.014, 6, 12), gold);
     jGear.rotation.y = Math.PI * 0.5;
     this.vmJackGear.add(jGear);
-    const jSpoke = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.15, 0.018), gold);
-    this.vmJackGear.add(jSpoke);
+    this.vmJackGear.add(new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.15, 0.018), gold));
     this.vmJackhammer.add(this.vmJackGear);
 
-    // Reciprocating forged pneumatic chisel bit
     this.vmJackBit = new THREE.Group();
     this.vmJackBit.position.set(0, -0.01, -0.24);
     const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.026, 0.28, 8), gold);
@@ -273,32 +302,27 @@ export class InteractionLoop {
     this.vmRoot.add(this.vmJackhammer);
 
     // =========================================================================
-    // 4. BLOCK VACUUM & LAUNCHER CANNON ("ASPIRATEUR / EXPULSEUR")
+    // 4. BLOCK VACUUM & LAUNCHER CANNON
     // =========================================================================
     this.vmVacuum = new THREE.Group();
-
-    // Bronze turbine canister
     const vacBody = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.088, 0.34, 12), bronze);
     vacBody.rotation.x = Math.PI * 0.5;
     this.vmVacuum.add(vacBody);
 
-    // Flared copper vacuum/launcher nozzle
-    const vacNozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.085, 0.22, 14, 1, true), copperBladeMat);
+    const vacNozzleMat = copperBladeMat.clone();
+    vacNozzleMat.side = THREE.DoubleSide;
+    const vacNozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.085, 0.22, 14, 1, true), vacNozzleMat);
     vacNozzle.rotation.x = Math.PI * 0.5;
     vacNozzle.position.z = -0.26;
-    vacNozzle.material = copperBladeMat.clone();
-    vacNozzle.material.side = THREE.DoubleSide;
     this.vmVacuum.add(vacNozzle);
 
     const nozzleRim = new THREE.Mesh(new THREE.TorusGeometry(0.134, 0.014, 6, 16), gold);
     nozzleRim.position.z = -0.37;
     this.vmVacuum.add(nozzleRim);
 
-    // Spinning intake turbine fan inside nozzle
     this.vmVacuumFan = new THREE.Group();
     this.vmVacuumFan.position.z = -0.20;
-    const fanHub = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), gold);
-    this.vmVacuumFan.add(fanHub);
+    this.vmVacuumFan.add(new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), gold));
     for (let i = 0; i < 4; i++) {
       const blade = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.026, 0.012), gold);
       blade.rotation.z = (i / 4) * Math.PI;
@@ -307,27 +331,20 @@ export class InteractionLoop {
     }
     this.vmVacuum.add(this.vmVacuumFan);
 
-    // Glowing lapis-lazuli pressure gauge on top (switches glow color for SUCTION vs SPIT!)
     this.vmVacGaugeMat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x2563eb,
-      emissiveIntensity: 0.95,
-      roughness: 0.18
+      color: 0x38bdf8, emissive: 0x2563eb, emissiveIntensity: 0.95, roughness: 0.18
     });
     const gaugeRim = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.03, 12), gold);
     gaugeRim.position.set(0, 0.105, -0.02);
-    this.vmVacuum.add(gaugeRim);
     const gaugeFace = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.035, 12), this.vmVacGaugeMat);
     gaugeFace.position.set(0, 0.108, -0.02);
-    this.vmVacuum.add(gaugeFace);
+    this.vmVacuum.add(gaugeRim, gaugeFace);
 
-    // Wrapped leather grip
     const vacGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.028, 0.17, 8), leatherMat);
     vacGrip.position.set(0, -0.12, 0.06);
     vacGrip.rotation.x = 0.25;
     this.vmVacuum.add(vacGrip);
 
-    // Swirling golden-blue vortex cone extending from nozzle during SUCTION
     const vortexGeo = new THREE.ConeGeometry(0.62, 2.35, 16, 1, true);
     vortexGeo.rotateX(Math.PI * 0.5);
     vortexGeo.translate(0, 0, -1.55);
@@ -337,17 +354,9 @@ export class InteractionLoop {
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
       uniforms: this.vacVortexUniforms,
-      vertexShader: `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
+      vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
       fragmentShader: `
-        uniform float uTime;
-        uniform float uIntensity;
-        varying vec2 vUv;
+        uniform float uTime; uniform float uIntensity; varying vec2 vUv;
         void main() {
           float angle = vUv.x * 6.28318 * 3.0 + vUv.y * 10.0 - uTime * 11.0;
           float swirl = smoothstep(0.2, 0.92, sin(angle) * 0.5 + 0.5);
@@ -367,27 +376,69 @@ export class InteractionLoop {
     this.vmRoot.add(this.vmVacuum);
 
     // =========================================================================
-    // 5. STONEMASON MALLET & CHISEL + CARRIED BLOCKS
+    // 5. EMPTY HANDS (Stylized Forearms with Grab/Place Reach Arc)
+    // =========================================================================
+    this.vmHands = new THREE.Group();
+    const rArm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.052, 0.34, 8), skinMat);
+    rArm.rotation.x = Math.PI * 0.42;
+    rArm.position.set(0.26, -0.32, -0.52);
+    const rCuff = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.054, 0.06, 8), cuffMat);
+    rCuff.rotation.x = Math.PI * 0.42;
+    rCuff.position.set(0.28, -0.36, -0.38);
+    const rPalm = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.05, 0.11), skinMat);
+    rPalm.position.set(0.24, -0.28, -0.68);
+    this.vmHands.add(rArm, rCuff, rPalm);
+    this.vmHands.visible = false;
+    this.vmRoot.add(this.vmHands);
+
+    // =========================================================================
+    // 6. TRUCK KEYS VIEWMODEL (Brass Expedition Key Ring)
+    // =========================================================================
+    this.vmTruckKeys = new THREE.Group();
+    const keyRing = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.008, 6, 14), gold);
+    const fob = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.095, 0.02), leatherMat);
+    fob.position.set(0, -0.07, 0);
+    const keyBlade = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.10, 0.008), gold);
+    keyBlade.position.set(0.032, 0.06, 0);
+    keyBlade.rotation.z = -0.35;
+    this.vmTruckKeys.add(keyRing, fob, keyBlade);
+    this.vmTruckKeys.position.set(0.24, -0.26, -0.60);
+    this.vmTruckKeys.visible = false;
+    this.vmRoot.add(this.vmTruckKeys);
+
+    // =========================================================================
+    // 7. COLOR-CODED FUEL NOZZLE VIEWMODEL (Gazole / Sans Plomb / Écolo)
+    // =========================================================================
+    this.vmFuelNozzle = new THREE.Group();
+    this.vmNozzleBodyMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35, metalness: 0.3 });
+    const nGrip = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.18, 0.12), this.vmNozzleBodyMat);
+    const nSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, 0.28, 8), gold);
+    nSpout.rotation.x = Math.PI * 0.45;
+    nSpout.position.set(0, 0.07, -0.18);
+    const nGuard = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.008, 5, 10), bronze);
+    nGuard.rotation.y = Math.PI * 0.5;
+    nGuard.position.set(0, -0.02, -0.07);
+    this.vmFuelNozzle.add(nGrip, nSpout, nGuard);
+    this.vmFuelNozzle.position.set(0.24, -0.25, -0.64);
+    this.vmFuelNozzle.visible = false;
+    this.vmRoot.add(this.vmFuelNozzle);
+
+    // =========================================================================
+    // 8. CHISEL + CARRIED BLOCKS
     // =========================================================================
     this.vmChisel = new THREE.Group();
     const malletHead = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.17, 10), wood);
     malletHead.rotation.z = Math.PI * 0.5;
     malletHead.position.set(0.24, -0.26, -0.66);
-    this.vmChisel.add(malletHead);
-
     const malletBand = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.064, 0.04, 10), bronze);
     malletBand.rotation.z = Math.PI * 0.5;
     malletBand.position.set(0.24, -0.26, -0.66);
-    this.vmChisel.add(malletBand);
-
     const malletShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.24, 8), wood);
     malletShaft.position.set(0.24, -0.39, -0.66);
-    this.vmChisel.add(malletShaft);
-
     const chiselBar = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.02, 0.28, 6), copperBladeMat);
     chiselBar.position.set(-0.18, -0.30, -0.66);
     chiselBar.rotation.set(Math.PI * 0.5 + 0.25, 0, -0.32);
-    this.vmChisel.add(chiselBar);
+    this.vmChisel.add(malletHead, malletBand, malletShaft, chiselBar);
     this.vmChisel.visible = false;
     this.vmRoot.add(this.vmChisel);
 
@@ -438,26 +489,37 @@ export class InteractionLoop {
     window.addEventListener('keydown', (e) => {
       if (this.state.mode !== 'PLAYING' || this.state.modalOpen) return;
       this.keys.add(e.code);
+
+      if (this.truck.driverSeated) {
+        if (e.code === 'KeyI') { this.audio.unlock(); this.callbacks.onTruckIgnition?.(); }
+        else if (e.code === 'KeyL') { this.audio.unlock(); this.callbacks.onTruckLights?.(); }
+        else if (e.code === 'Space') { e.preventDefault(); this.audio.unlock(); this.callbacks.onTruckHandbrake?.(); }
+        else if (e.code === 'KeyH') { this.audio.unlock(); this.truck.honkAndFlash(); }
+        else if (e.code === 'KeyE' || e.code === 'KeyF') { this.audio.unlock(); this.exitTruckCab(); }
+        return;
+      }
+
       if (e.code === 'KeyE') {
         this.audio.unlock();
+        this._evaluateContext();
         this.triggerPrimaryAction(true);
       } else if (e.code === 'KeyF') {
         this.audio.unlock();
-        this.togglePullSled();
+        if (this.currentAction.showEnterTruck) this.enterTruckCab();
+        else this.togglePullSled();
       } else if (e.code === 'KeyR' || e.code === 'KeyM') {
-        if (this.state.activeTool === 'vacuum') this.toggleVacuumMode();
+        if (this.activePump) this.cycleFuelType();
+        else if (this.state.activeTool === 'vacuum') this.toggleVacuumMode();
         else this.togglePlaceMode();
-      } else if (e.code === 'Digit1') {
-        this.callbacks.onSelectTool?.('hands');
-      } else if (e.code === 'Digit2') {
-        this.callbacks.onSelectTool?.('drill');
-      } else if (e.code === 'Digit3') {
-        this.callbacks.onSelectTool?.('vacuum');
-      } else if (e.code === 'Digit4') {
-        this.callbacks.onSelectTool?.('carver');
-      } else if (e.code === 'Space') {
-        this.wantsJump = true;
-      }
+      } else if (e.code === 'Tab' || e.code === 'KeyQ') {
+        e.preventDefault();
+        this.callbacks.onToggleWheel?.();
+      } else if (e.code === 'Digit1') this.callbacks.onSelectTool?.('hands');
+      else if (e.code === 'Digit2') this.callbacks.onSelectTool?.('drill');
+      else if (e.code === 'Digit3') this.callbacks.onSelectTool?.('vacuum');
+      else if (e.code === 'Digit4') this.callbacks.onSelectTool?.('carver');
+      else if (e.code === 'Digit5') this.callbacks.onSelectTool?.('truck_keys');
+      else if (e.code === 'Space') this.wantsJump = true;
     });
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
@@ -487,8 +549,13 @@ export class InteractionLoop {
           const dy = touch.clientY - this.lookLast.y;
           this.lookLast.x = touch.clientX;
           this.lookLast.y = touch.clientY;
-          this.physics.player.yaw -= dx * sens;
-          this.physics.player.pitch = Math.max(-1.36, Math.min(1.36, this.physics.player.pitch - dy * sens));
+          if (this.truck.driverSeated) {
+            this.driverLookYaw = Math.max(-1.25, Math.min(1.25, this.driverLookYaw - dx * sens));
+            this.driverLookPitch = Math.max(-0.68, Math.min(0.45, this.driverLookPitch - dy * sens));
+          } else {
+            this.physics.player.yaw -= dx * sens;
+            this.physics.player.pitch = Math.max(-1.36, Math.min(1.36, this.physics.player.pitch - dy * sens));
+          }
         }
       }
     }, { passive: true });
@@ -516,8 +583,13 @@ export class InteractionLoop {
       const dy = e.clientY - this.lookLast.y;
       this.lookLast.x = e.clientX;
       this.lookLast.y = e.clientY;
-      this.physics.player.yaw -= dx * sens;
-      this.physics.player.pitch = Math.max(-1.36, Math.min(1.36, this.physics.player.pitch - dy * sens));
+      if (this.truck.driverSeated) {
+        this.driverLookYaw = Math.max(-1.25, Math.min(1.25, this.driverLookYaw - dx * sens));
+        this.driverLookPitch = Math.max(-0.68, Math.min(0.45, this.driverLookPitch - dy * sens));
+      } else {
+        this.physics.player.yaw -= dx * sens;
+        this.physics.player.pitch = Math.max(-1.36, Math.min(1.36, this.physics.player.pitch - dy * sens));
+      }
     });
     window.addEventListener('mouseup', () => { this.mouseDragging = false; });
   }
@@ -628,6 +700,102 @@ export class InteractionLoop {
     this.callbacks.onActionContextChanged?.(this.currentAction, this.placeMode, this.vacuumMode);
   }
 
+  cycleFuelType() {
+    const idx = FUEL_TYPES.findIndex((f) => f.id === this.selectedFuelId);
+    const next = FUEL_TYPES[(idx + 1) % FUEL_TYPES.length];
+    this.selectedFuelId = next.id;
+    this.vmNozzleBodyMat.color.setHex(next.colorHex);
+    this.audio.playUiClick();
+    if (this.activePump) {
+      this.village.setActivePumpVisual(this.activePump, this.selectedFuelId, this.activePump.litersDispensed, this.activePump.eurosCost);
+    }
+    this.callbacks.onToast?.(`Pistolet sélectionné: ${next.label} (${next.pricePerLiter.toFixed(2)} €/L)`);
+    this.callbacks.onActionContextChanged?.(this.currentAction, this.placeMode, this.vacuumMode);
+  }
+
+  returnFuelNozzle() {
+    if (!this.activePump) return;
+    this.activePump = null;
+    this.village.setActivePumpVisual(null, null, 0, 0);
+    this.village.updateActiveHose(null, null);
+    this.truck.setFuelCapOpen(false);
+    this.audio.playDoorClose(true);
+    this.callbacks.onToast?.('Pistolet raccroché à la pompe.');
+    this._evaluateContext();
+    this.callbacks.onActionContextChanged?.(this.currentAction, this.placeMode, this.vacuumMode);
+  }
+
+  /** Enter the Cargo Truck driver's seat (requires an open cab door!) */
+  enterTruckCab() {
+    if (this.truck.driverSeated) return;
+    if (!this.truck.leftDoorOpen && !this.truck.rightDoorOpen) {
+      this.truck.toggleLeftDoor();
+    }
+    if (this.physics.sled.isTowed) this.physics.sled.isTowed = false;
+    if (this.activePump) this.returnFuelNozzle();
+
+    this.truck.driverSeated = true;
+    this.driverLookYaw = 0;
+    this.driverLookPitch = -0.14;
+    this.actionHeld = false;
+    this.audio.playUiClick();
+    this.callbacks.onDrivingChanged?.(true);
+    this.callbacks.onToast?.('Dans la cabine ! Tournez la clé (OFF→ACC→ON→START) & lâchez le frein.');
+  }
+
+  /** Exit the Cargo Truck driver's seat back onto desert ground */
+  exitTruckCab() {
+    if (!this.truck.driverSeated) return;
+    if (Math.abs(this.truck.speed) > 1.8) {
+      this.callbacks.onToast?.('Freinez d’abord avant de descendre du camion !');
+      return;
+    }
+    if (!this.truck.leftDoorOpen && !this.truck.rightDoorOpen) {
+      this.truck.toggleLeftDoor();
+    }
+    this.truck.driverSeated = false;
+    this.truck.inputThrottle = 0;
+    this.truck.inputSteer = 0;
+    this.pedalGas = false;
+    this.pedalBrake = false;
+
+    const exitPos = this.truck.getExitWorldPos();
+    this.physics.player.position.set(exitPos.x, 0, exitPos.z);
+    this.physics.player.visualY = 0;
+    this.physics.player.velocity.set(0, 0, 0);
+    this.physics.player.yaw = this.truck.yaw + Math.PI;
+    this.physics.player.pitch = -0.05;
+
+    this.callbacks.onDrivingChanged?.(false);
+    this.callbacks.onStatsChanged?.();
+  }
+
+  /** Load or unload carved blocks on the Cargo Truck bed (when rear tailgate is lowered) */
+  interactTruckCargoBed() {
+    const inv = this.state.inventory;
+    const cap = this.state.getCarryCapacity();
+    if (inv.carved > 0 && this.truck.blocksCount < this.truck.maxCapacity) {
+      const send = Math.min(inv.carved, this.truck.maxCapacity - this.truck.blocksCount, 6);
+      inv.carved -= send;
+      this.audio.playPickup(1);
+      this._spawnFlyingBlock(this._getHandWorldPos(), this.truck.getCargoBedWorldPos(), false, 0.72, () => {
+        this.truck.loadBlocks(send);
+        this.audio.playStoneThud(1.25);
+        this.callbacks.onStatsChanged?.();
+      });
+      this.callbacks.onStatsChanged?.();
+    } else if (this.truck.blocksCount > 0 && (inv.rough + inv.carved) < cap) {
+      const free = cap - (inv.rough + inv.carved);
+      const take = this.truck.unloadBlocks(Math.min(free, 6));
+      this.audio.playPickup(3);
+      this._spawnFlyingBlock(this.truck.getCargoBedWorldPos(), this._getHandWorldPos(), false, 0.52, () => {
+        inv.carved += take;
+        this.callbacks.onStatsChanged?.();
+      });
+      this.callbacks.onStatsChanged?.();
+    }
+  }
+
   togglePullSled() {
     const s = this.physics.sled;
     const p = this.physics.player;
@@ -660,9 +828,6 @@ export class InteractionLoop {
     this.callbacks.onToast?.('Pulling Wet-Sand Sled!');
   }
 
-  /**
-   * 3D DDA Voxel Raycast through the 144-layer stepped pyramid grid.
-   */
   raycastPyramid(maxRange = BASE_RAYCAST_RANGE) {
     this.camera.getWorldPosition(this._rayOrigin);
     this.camera.getWorldDirection(this._rayDir);
@@ -740,7 +905,6 @@ export class InteractionLoop {
     return null;
   }
 
-  /** Helper: check if camera forward ray points near a 3D world point within dist & cone angle */
   _isAimingNear(targetPos, maxDist, maxConeRad = 0.42) {
     this.camera.getWorldPosition(this._rayOrigin);
     this.camera.getWorldDirection(this._rayDir);
@@ -761,19 +925,13 @@ export class InteractionLoop {
     this.scene.add(mesh);
 
     this.flyingBlocks.push({
-      mesh,
-      start: startPos.clone(),
-      end: endPos.clone(),
-      t: 0,
-      duration,
-      arcHeight,
-      isRough,
-      onArrive
+      mesh, start: startPos.clone(), end: endPos.clone(),
+      t: 0, duration, arcHeight, isRough, onArrive
     });
   }
 
   _getHandWorldPos(out = new THREE.Vector3()) {
-    out.set(0.12, -0.26, -0.82);
+    out.set(0.14, -0.25, -0.80);
     out.applyMatrix4(this.camera.matrixWorld);
     return out;
   }
@@ -797,22 +955,74 @@ export class InteractionLoop {
     const canSledToggle = s.isTowed || distSled < 4.8;
     const nearPyramid = p.z <= 118 && Math.abs(p.x) <= 118;
 
-    // Always hide auto-carver placement ghost unless 'carver' tool is equipped
-    if (tool !== 'carver') {
-      ac.hideGhost();
-    }
+    this.nearDoor = this.village.findNearestDoor(p, 2.55);
+    this.nearSwitch = this.village.findNearestSwitch(p, 2.25);
+    this.nearPump = this.village.findNearestPump(p, 3.3);
+    this.nearTruckPart = this.truck.findNearestInteractable(p, !!this.activePump);
 
-    // 0. Sled towing overrides tool actions
-    if (s.isTowed) {
+    // Check if player can enter cab (near left/right open cab door)
+    const showEnterTruck =
+      !this.truck.driverSeated &&
+      this.nearTruckPart &&
+      ((this.nearTruckPart.kind === 'TRUCK_DOOR_L' && this.truck.leftDoorOpen) ||
+       (this.nearTruckPart.kind === 'TRUCK_DOOR_R' && this.truck.rightDoorOpen));
+
+    const showTailgateBedLoad =
+      !this.truck.driverSeated &&
+      this.nearTruckPart?.kind === 'TRUCK_TAILGATE' &&
+      this.truck.tailgateOpen &&
+      ((inv.carved > 0 && this.truck.blocksCount < this.truck.maxCapacity) ||
+       (this.truck.blocksCount > 0 && totalHeld < carryCap));
+    const bedLoadLabel = inv.carved > 0 ? `📦 CHARGER (${this.truck.blocksCount}/60)` : `🧱 PRENDRE (${this.truck.blocksCount}/60)`;
+
+    const baseCtx = {
+      canSledToggle,
+      showModeToggle: false,
+      showVacuumToggle: false,
+      showEnterTruck: !!showEnterTruck,
+      showFuelTypeToggle: !!this.activePump || !!this.nearPump,
+      showReturnNozzle: !!this.activePump,
+      showTailgateBedLoad: !!showTailgateBedLoad,
+      bedLoadLabel
+    };
+
+    if (tool !== 'carver') ac.hideGhost();
+
+    // 0. Holding Gas Station Fuel Nozzle -> Refuel Truck or Return to Pump
+    if (this.activePump) {
       this.rayResult = null;
-      this.currentAction = {
-        id: 'RELEASE_SLED', label: 'RELEASE', icon: 'sled',
-        canSledToggle: true, showModeToggle: false, showVacuumToggle: false
-      };
+      if (this.nearTruckPart?.kind === 'TRUCK_FUEL_CAP') {
+        this.truck.setFuelCapOpen(true);
+        this.currentAction = { ...baseCtx, id: 'REFUEL_TRUCK', label: 'REMPLIR', icon: 'fuel' };
+        return;
+      }
+      if (this.nearPump && this.nearPump.id === this.activePump.id) {
+        this.currentAction = { ...baseCtx, id: 'RETURN_NOZZLE', label: 'RACCROCHER', icon: 'fuel' };
+        return;
+      }
+      this.currentAction = { ...baseCtx, id: 'HOLDING_NOZZLE', label: 'VERS CAMION', icon: 'fuel' };
       return;
     }
 
-    // 1. PLACE AUTO-CARVER TOOL MODE
+    // 1. Sled towing
+    if (s.isTowed) {
+      this.rayResult = null;
+      this.currentAction = { ...baseCtx, id: 'RELEASE_SLED', label: 'RELEASE', icon: 'sled', canSledToggle: true };
+      return;
+    }
+
+    // 2. TRUCK KEYS TOOL MODE
+    if (tool === 'truck_keys') {
+      this.rayResult = null;
+      if (showEnterTruck) {
+        this.currentAction = { ...baseCtx, id: 'ENTER_TRUCK', label: 'CONDUIRE', icon: 'keys' };
+        return;
+      }
+      this.currentAction = { ...baseCtx, id: 'TRUCK_KEYS_HONK', label: 'KLX / CLÉS', icon: 'keys' };
+      return;
+    }
+
+    // 3. PLACE AUTO-CARVER TOOL MODE
     if (tool === 'carver') {
       this.rayResult = null;
       const sinY = Math.sin(this.physics.player.yaw);
@@ -828,160 +1038,182 @@ export class InteractionLoop {
         !(gx > bb.minX - 2.2 && gx < bb.maxX + 2.2 && gz > bb.minZ - 2.2 && gz < bb.maxZ + 2);
       this.carverPreview = { x: gx, z: gz, yaw: gyaw, valid };
       ac.updateGhost(gx, gz, gyaw, valid);
+      this.currentAction = { ...baseCtx, id: 'PLACE_CARVER', label: ac.placed ? 'MOVE SAW' : 'PLACE SAW', icon: 'carver' };
+      return;
+    }
+
+    // 4. BLOCK VACUUM & LAUNCHER CANNON TOOL MODE
+    if (tool === 'vacuum') {
+      this.rayResult = this.vacuumMode === 'SPIT' ? this.raycastPyramid(VACUUM_RAYCAST_RANGE) : null;
       this.currentAction = {
-        id: 'PLACE_CARVER',
-        label: ac.placed ? 'MOVE SAW' : 'PLACE SAW',
-        icon: 'carver',
-        canSledToggle,
-        showModeToggle: false,
-        showVacuumToggle: false
+        ...baseCtx,
+        id: this.vacuumMode === 'SUCTION' ? 'VAC_SUCTION' : 'VAC_SPIT',
+        label: this.vacuumMode === 'SUCTION' ? 'ASPIRER' : 'EXPULSER',
+        icon: this.vacuumMode === 'SUCTION' ? 'vacuum' : 'spit',
+        showVacuumToggle: true
       };
       return;
     }
 
-    // 2. BLOCK VACUUM & LAUNCHER CANNON TOOL MODE
-    if (tool === 'vacuum') {
-      this.rayResult = this.vacuumMode === 'SPIT' ? this.raycastPyramid(VACUUM_RAYCAST_RANGE) : null;
-      if (this.vacuumMode === 'SUCTION') {
-        this.currentAction = {
-          id: 'VAC_SUCTION',
-          label: 'SUCTION',
-          icon: 'vacuum',
-          canSledToggle,
-          showModeToggle: false,
-          showVacuumToggle: true
-        };
-      } else {
-        this.currentAction = {
-          id: 'VAC_SPIT',
-          label: 'SPIT',
-          icon: 'spit',
-          canSledToggle,
-          showModeToggle: false,
-          showVacuumToggle: true
-        };
-      }
-      return;
-    }
-
-    // 3. ROCK DRILL / JACKHAMMER TOOL MODE
+    // 5. ROCK DRILL / JACKHAMMER TOOL MODE
     if (tool === 'drill') {
       this.rayResult = null;
       const pTier = this.state.getPickaxeStats();
-      const label = pTier.toolKind === 'jackhammer' ? 'JACKHAM' : (pTier.toolKind === 'drill' ? 'DRILL' : 'MINE');
+      const label = pTier.toolKind === 'jackhammer' ? 'MARTEAU' : (pTier.toolKind === 'drill' ? 'FOREUSE' : 'PIOCHER');
       this.currentAction = {
-        id: distQuarry < 8.0 ? 'MINE' : 'MINE_HINT',
+        ...baseCtx,
+        id: distQuarry < 8.0 ? 'MINE' : 'SWING_PICK',
         label,
-        icon: pTier.toolKind === 'pickaxe' ? 'pickaxe' : 'drill',
-        canSledToggle,
-        showModeToggle: false,
-        showVacuumToggle: false
+        icon: pTier.toolKind === 'pickaxe' ? 'pickaxe' : 'drill'
       };
       return;
     }
 
-    // 4. HANDS / SLED DEFAULT INTERACTIVE MODE
+    // 6. HANDS / INTERACTIVE WORLD MODE (Truck doors, Village doors, Light switches, Gas Pumps, Stations, Pyramid)
     const showModeToggle = nearPyramid || inv.carved > 0 || this.state.sandbox;
-    this.rayResult = this.raycastPyramid(BASE_RAYCAST_RANGE);
 
-    if (this.placeMode === 'REMOVE' && this.rayResult?.hitCell) {
+    // 6a. Cargo Truck Articulated Doors & Tailgate
+    if (this.nearTruckPart) {
+      if (this.nearTruckPart.kind === 'TRUCK_DOOR_L') {
+        this.currentAction = {
+          ...baseCtx,
+          id: 'TOGGLE_TRUCK_DOOR_L',
+          label: this.truck.leftDoorOpen ? 'FERMER G' : 'OUVRIR G',
+          icon: 'door',
+          showModeToggle
+        };
+        return;
+      }
+      if (this.nearTruckPart.kind === 'TRUCK_DOOR_R') {
+        this.currentAction = {
+          ...baseCtx,
+          id: 'TOGGLE_TRUCK_DOOR_R',
+          label: this.truck.rightDoorOpen ? 'FERMER D' : 'OUVRIR D',
+          icon: 'door',
+          showModeToggle
+        };
+        return;
+      }
+      if (this.nearTruckPart.kind === 'TRUCK_TAILGATE') {
+        this.currentAction = {
+          ...baseCtx,
+          id: 'TOGGLE_TRUCK_TAILGATE',
+          label: this.truck.tailgateOpen ? 'FERMER BENNE' : 'OUVRIR BENNE',
+          icon: 'door',
+          showModeToggle
+        };
+        return;
+      }
+    }
+
+    // 6b. Gas Station Pump Nozzle Grab (any of the 12 pumps!)
+    if (this.nearPump) {
       this.currentAction = {
-        id: 'REMOVE', label: 'REMOVE', icon: 'remove',
-        canSledToggle, showModeToggle: true, showVacuumToggle: false
+        ...baseCtx,
+        id: 'GRAB_NOZZLE',
+        label: `POMPE #${this.nearPump.id}`,
+        icon: 'fuel',
+        showFuelTypeToggle: true
       };
+      return;
+    }
+
+    // 6c. Village Building Hinged Doors & Interior Light Switches
+    if (this.nearSwitch) {
+      this.currentAction = {
+        ...baseCtx,
+        id: 'TOGGLE_LIGHT',
+        label: this.nearSwitch.isOn ? 'ÉTEINDRE' : 'ALLUMER',
+        icon: 'light'
+      };
+      return;
+    }
+    if (this.nearDoor) {
+      this.currentAction = {
+        ...baseCtx,
+        id: 'TOGGLE_BUILDING_DOOR',
+        label: this.nearDoor.open ? 'FERMER' : 'OUVRIR',
+        icon: 'door'
+      };
+      return;
+    }
+
+    // 6d. Pyramid manual placement / removal
+    this.rayResult = this.raycastPyramid(BASE_RAYCAST_RANGE);
+    if (this.placeMode === 'REMOVE' && this.rayResult?.hitCell) {
+      this.currentAction = { ...baseCtx, id: 'REMOVE', label: 'REMOVE', icon: 'remove', showModeToggle: true };
       return;
     }
     if (this.placeMode === 'PLACE' && this.rayResult?.placeCell && (inv.carved > 0 || this.state.sandbox)) {
-      this.currentAction = {
-        id: 'PLACE', label: 'PLACE', icon: 'place',
-        canSledToggle, showModeToggle: true, showVacuumToggle: false
-      };
+      this.currentAction = { ...baseCtx, id: 'PLACE', label: 'PLACE', icon: 'place', showModeToggle: true };
       return;
     }
 
-    // Placed Auto-Carver machine interaction
+    // 6e. Placed Auto-Carver machine
     if (distCarver < 4.5) {
       if (inv.rough > 0 && ac.inputQueue < ac.hopperCapacity) {
-        this.currentAction = {
-          id: 'FEED_CARVER', label: 'FEED SAW', icon: 'carver',
-          canSledToggle, showModeToggle, showVacuumToggle: false
-        };
+        this.currentAction = { ...baseCtx, id: 'FEED_CARVER', label: 'FEED SAW', icon: 'carver', showModeToggle };
         return;
       }
       if (ac.outputStack > 0 && totalHeld < carryCap) {
-        this.currentAction = {
-          id: 'TAKE_CARVER', label: 'GRAB SAW', icon: 'grab',
-          canSledToggle, showModeToggle, showVacuumToggle: false
-        };
+        this.currentAction = { ...baseCtx, id: 'TAKE_CARVER', label: 'GRAB SAW', icon: 'grab', showModeToggle };
         return;
       }
     }
 
-    // Carving workbench
+    // 6f. Carving workbench
     if (distBench < 4.2 && inv.rough > 0) {
-      this.currentAction = {
-        id: 'CARVE', label: 'CARVE', icon: 'chisel',
-        canSledToggle, showModeToggle, showVacuumToggle: false
-      };
+      this.currentAction = { ...baseCtx, id: 'CARVE', label: 'CARVE', icon: 'chisel', showModeToggle };
       return;
     }
 
-    // Wooden cargo sled
+    // 6g. Wooden cargo sled
     if (distSled < 4.5) {
       if (inv.carved > 0 && s.blocksCount < s.maxCapacity) {
-        this.currentAction = {
-          id: 'LOAD', label: 'LOAD', icon: 'load',
-          canSledToggle: true, showModeToggle, showVacuumToggle: false
-        };
+        this.currentAction = { ...baseCtx, id: 'LOAD', label: 'LOAD', icon: 'load', canSledToggle: true, showModeToggle };
         return;
       }
       if (s.blocksCount > 0 && totalHeld < carryCap) {
-        this.currentAction = {
-          id: 'UNLOAD', label: 'GRAB', icon: 'grab',
-          canSledToggle: true, showModeToggle, showVacuumToggle: false
-        };
+        this.currentAction = { ...baseCtx, id: 'UNLOAD', label: 'GRAB', icon: 'grab', canSledToggle: true, showModeToggle };
         return;
       }
-      this.currentAction = {
-        id: 'PULL_SLED', label: 'PULL SLED', icon: 'sled',
-        canSledToggle: true, showModeToggle, showVacuumToggle: false
-      };
+      this.currentAction = { ...baseCtx, id: 'PULL_SLED', label: 'PULL SLED', icon: 'sled', canSledToggle: true, showModeToggle };
       return;
     }
 
-    // Quarry cliff proximity
+    // 6h. Quarry cliff proximity
     if (distQuarry < 7.2) {
       const pTier = this.state.getPickaxeStats();
       this.currentAction = {
+        ...baseCtx,
         id: 'MINE',
-        label: pTier.toolKind === 'jackhammer' ? 'JACKHAM' : (pTier.toolKind === 'drill' ? 'DRILL' : 'MINE'),
+        label: pTier.toolKind === 'jackhammer' ? 'MARTEAU' : (pTier.toolKind === 'drill' ? 'FOREUSE' : 'PIOCHER'),
         icon: pTier.toolKind === 'pickaxe' ? 'pickaxe' : 'drill',
-        canSledToggle, showModeToggle, showVacuumToggle: false
+        showModeToggle
       };
       return;
     }
 
-    // Fallen quarry rocks nearby
+    // 6i. Fallen rocks nearby
     const nearRock = this.physics.findNearestQuarryRock(p, 3.6);
     if (nearRock && totalHeld < carryCap) {
-      this.currentAction = {
-        id: 'GRAB', label: 'GRAB', icon: 'grab',
-        canSledToggle, showModeToggle, showVacuumToggle: false
-      };
+      this.currentAction = { ...baseCtx, id: 'GRAB', label: 'GRAB', icon: 'grab', showModeToggle };
       return;
     }
 
     if (this.rayResult?.placeCell) {
-      this.currentAction = {
-        id: 'PLACE', label: 'PLACE', icon: 'place',
-        canSledToggle, showModeToggle: true, showVacuumToggle: false
-      };
+      this.currentAction = { ...baseCtx, id: 'PLACE', label: 'PLACE', icon: 'place', showModeToggle: true };
     } else {
-      this.currentAction = {
-        id: 'MINE_HINT', label: 'MINE', icon: 'pickaxe',
-        canSledToggle, showModeToggle, showVacuumToggle: false
-      };
+      this.currentAction = { ...baseCtx, id: 'SWING_PICK', label: 'ACTION', icon: 'hands', showModeToggle };
     }
+  }
+
+  /** Starts the crisp multi-phase procedural Pickaxe swing (windup -> strike -> hitstop -> recover) */
+  _startPickaxeSwing(onImpact) {
+    if (this.pickAnim.phase !== 'idle' && this.pickAnim.phase !== 'recover') return;
+    this.pickAnim.phase = 'windup';
+    this.pickAnim.t = 0;
+    this.pickAnim.pendingImpact = onImpact || null;
   }
 
   triggerPrimaryAction(isInitialPress = false) {
@@ -995,17 +1227,105 @@ export class InteractionLoop {
     const bpStats = this.state.getBackpackStats();
     const vacStats = this.state.getVacuumStats();
 
+    // TRUCK INTERACTIONS
+    if (act === 'TOGGLE_TRUCK_DOOR_L' && isInitialPress) {
+      const open = this.truck.toggleLeftDoor();
+      this.handReachT = 1.0;
+      this.callbacks.onToast?.(open ? 'Portière conducteur ouverte — appuyez sur CONDUIRE !' : 'Portière conducteur fermée');
+      this.actionCooldown = 0.28;
+      this.callbacks.onActionContextChanged?.(this.currentAction, this.placeMode, this.vacuumMode);
+      return;
+    }
+    if (act === 'TOGGLE_TRUCK_DOOR_R' && isInitialPress) {
+      const open = this.truck.toggleRightDoor();
+      this.handReachT = 1.0;
+      this.callbacks.onToast?.(open ? 'Portière passager ouverte' : 'Portière passager fermée');
+      this.actionCooldown = 0.28;
+      return;
+    }
+    if (act === 'TOGGLE_TRUCK_TAILGATE' && isInitialPress) {
+      const open = this.truck.toggleTailgate();
+      this.handReachT = 1.0;
+      this.callbacks.onToast?.(open ? 'Benne ouverte (rampe 90°) — chargez jusqu’à 60 blocs !' : 'Benne refermée');
+      this.actionCooldown = 0.28;
+      return;
+    }
+    if (act === 'ENTER_TRUCK' && isInitialPress) {
+      this.enterTruckCab();
+      this.actionCooldown = 0.35;
+      return;
+    }
+    if (act === 'TRUCK_KEYS_HONK' && isInitialPress) {
+      this.keyJingleT = 1.0;
+      const locked = this.truck.honkAndFlash();
+      const dist = Math.round(Math.hypot(this.physics.player.position.x - this.truck.position.x, this.physics.player.position.z - this.truck.position.z));
+      this.callbacks.onToast?.(`🔑 Camion (${dist}m) — ${locked ? 'Verrouillé' : 'Déverrouillé'} · Klaxon !`);
+      this.actionCooldown = 0.4;
+      return;
+    }
+
+    // VILLAGE DOORS, LIGHT SWITCHES & 12-PUMP GAS STATION
+    if (act === 'TOGGLE_BUILDING_DOOR' && isInitialPress && this.nearDoor) {
+      this.handReachT = 1.0;
+      const open = this.nearDoor.toggle();
+      if (this.nearDoor.partner) {
+        this.nearDoor.partner.open = open;
+      }
+      this.actionCooldown = 0.25;
+      return;
+    }
+    if (act === 'TOGGLE_LIGHT' && isInitialPress && this.nearSwitch) {
+      this.handReachT = 1.0;
+      const isOn = this.nearSwitch.toggle();
+      this.callbacks.onToast?.(`${this.nearSwitch.name}: Lumière ${isOn ? 'allumée 💡' : 'éteinte'}`);
+      this.actionCooldown = 0.25;
+      return;
+    }
+    if (act === 'GRAB_NOZZLE' && isInitialPress && this.nearPump) {
+      this.activePump = this.nearPump;
+      this.activePump.litersDispensed = 0;
+      this.activePump.eurosCost = 0;
+      const ft = FUEL_TYPES.find((f) => f.id === this.selectedFuelId) || FUEL_TYPES[0];
+      this.vmNozzleBodyMat.color.setHex(ft.colorHex);
+      this.village.setActivePumpVisual(this.activePump, this.selectedFuelId, 0, 0);
+      this.audio.playDoorOpen(true);
+      this.callbacks.onToast?.(`Pompe #${this.activePump.id} (${ft.label}) en main — approchez du réservoir du camion !`);
+      this.actionCooldown = 0.3;
+      this.callbacks.onActionContextChanged?.(this.currentAction, this.placeMode, this.vacuumMode);
+      return;
+    }
+    if (act === 'RETURN_NOZZLE' && isInitialPress) {
+      this.returnFuelNozzle();
+      this.actionCooldown = 0.3;
+      return;
+    }
+    if (act === 'REFUEL_TRUCK' && this.activePump) {
+      const ft = FUEL_TYPES.find((f) => f.id === this.selectedFuelId) || FUEL_TYPES[0];
+      const added = this.truck.addFuel(1.6);
+      if (added > 0.001) {
+        this.activePump.litersDispensed += added;
+        this.activePump.eurosCost = this.activePump.litersDispensed * ft.pricePerLiter;
+        this.village.setActivePumpVisual(this.activePump, this.selectedFuelId, this.activePump.litersDispensed, this.activePump.eurosCost);
+        this.audio.playFuelFlow();
+        this.actionCooldown = 0.1;
+      } else {
+        if (isInitialPress) this.callbacks.onToast?.('Réservoir plein (F) ! Raccrochez le pistolet.');
+        this.actionCooldown = 0.35;
+      }
+      return;
+    }
+
     if (act === 'RELEASE_SLED' || act === 'PULL_SLED') {
       if (isInitialPress) this.togglePullSled();
       this.actionCooldown = 0.35;
       return;
     }
 
-    // PLACE / RELOCATE AUTOMATIC STONE-CARVING MACHINE
+    // PLACE AUTO-CARVER MACHINE
     if (act === 'PLACE_CARVER') {
       if (!isInitialPress) return;
       if (!this.carverPreview.valid) {
-        this.callbacks.onToast?.('Move to open desert sand to place the Auto-Carver!');
+        this.callbacks.onToast?.('Placez la machine sur du sable plat près du chantier !');
         this.actionCooldown = 0.35;
         return;
       }
@@ -1013,19 +1333,19 @@ export class InteractionLoop {
       ac.hideGhost();
       this.audio.playStoneThud(0.82);
       this.physics.spawnDustCloud(ac.position, 6, 0xf2dab0, 2.4);
-      this.callbacks.onToast?.('Auto-Carver Placed! Feed or spit rough stone into hopper.');
+      this.callbacks.onToast?.('Machine de taille posée !');
       this.callbacks.onSelectTool?.(this.state.upgrades.vacuum > 0 ? 'vacuum' : 'hands');
       this.callbacks.onStatsChanged?.();
       this.actionCooldown = 0.4;
       return;
     }
 
-    // VACUUM SUCTION MODE — Vortex pull rocks, auto-carver output, or sled cargo!
+    // VACUUM SUCTION MODE
     if (act === 'VAC_SUCTION') {
       const cap = this.state.getCarryCapacity();
       const freeSpace = cap - (inv.rough + inv.carved);
       if (freeSpace <= 0) {
-        if (isInitialPress) this.callbacks.onToast?.('Backpack full! Upgrade Backpack or switch to SPIT mode.');
+        if (isInitialPress) this.callbacks.onToast?.('Sac plein ! Passez en mode EXPULSER.');
         this.actionCooldown = 0.35;
         return;
       }
@@ -1033,7 +1353,7 @@ export class InteractionLoop {
       const nozzlePos = this._getHandWorldPos();
       let pulled = 0;
 
-      // 1. Pull finished carved blocks from Auto-Carver output tray if aiming near it
+      // 1. Pull from Auto-Carver output
       if (ac.placed && ac.outputStack > 0 && this._isAimingNear(ac.getOutputWorldPos(this._tmpV2), vacStats.range, 0.55)) {
         const take = ac.takeCarved(Math.min(freeSpace, vacStats.batch));
         if (take > 0) {
@@ -1044,8 +1364,19 @@ export class InteractionLoop {
           }, 0.22);
         }
       }
-
-      // 2. Pull carved blocks off the Wooden Sled if aiming near it
+      // 2. Pull from open Cargo Truck bed
+      if (pulled === 0 && this.truck.tailgateOpen && this.truck.blocksCount > 0 &&
+          this._isAimingNear(this.truck.getCargoBedWorldPos(this._tmpV2), vacStats.range, 0.55)) {
+        const take = this.truck.unloadBlocks(Math.min(freeSpace, vacStats.batch));
+        if (take > 0) {
+          pulled += take;
+          this._spawnFlyingBlock(this.truck.getCargoBedWorldPos(), nozzlePos, false, 0.28, () => {
+            inv.carved += take;
+            this.callbacks.onStatsChanged?.();
+          }, 0.22);
+        }
+      }
+      // 3. Pull from Wooden Sled
       if (pulled === 0 && s.blocksCount > 0 && this._isAimingNear(s.position, vacStats.range, 0.52)) {
         const take = Math.min(s.blocksCount, freeSpace, vacStats.batch);
         if (take > 0) {
@@ -1059,8 +1390,7 @@ export class InteractionLoop {
           }, 0.22);
         }
       }
-
-      // 3. Pull ALL nearby fallen quarry rocks in front vortex cone!
+      // 4. Pull fallen quarry rocks
       if (pulled === 0) {
         const pPos = this.physics.player.position;
         for (const r of this.physics.quarryRocks) {
@@ -1090,15 +1420,16 @@ export class InteractionLoop {
       return;
     }
 
-    // VACUUM EJECT / SPIT LAUNCHER MODE — Parabolic launch to Carver, Bench, Sled, or Pyramid!
+    // VACUUM SPIT LAUNCHER MODE (supports Auto-Carver, Bench, Open Truck Bed, Sled, & Pyramid!)
     if (act === 'VAC_SPIT') {
       const nozzlePos = this._getHandWorldPos();
 
-      // Target A: Spit rough sandstone straight into Auto-Carver Machine hopper!
+      // Target A: Auto-Carver Hopper
       if (ac.placed && inv.rough > 0 && ac.inputQueue < ac.hopperCapacity &&
           this._isAimingNear(ac.position, vacStats.range + 1.5, 0.52)) {
         const send = Math.min(inv.rough, ac.hopperCapacity - ac.inputQueue, vacStats.batch);
         inv.rough -= send;
+        this.vacRecoilT = 1.0;
         this.audio.playVacuumSpit();
         this.actionCooldown = vacStats.rate;
         this._spawnFlyingBlock(nozzlePos, ac.getHopperWorldPos(), true, 0.85, () => {
@@ -1110,11 +1441,29 @@ export class InteractionLoop {
         return;
       }
 
-      // Target B: Spit rough sandstone onto Stonemason Carving Bench (remote instant carve!)
+      // Target B: Open Cargo Truck Bed (60 blocks!)
+      if (this.truck.tailgateOpen && inv.carved > 0 && this.truck.blocksCount < this.truck.maxCapacity &&
+          this._isAimingNear(this.truck.getCargoBedWorldPos(this._tmpV2), vacStats.range + 2.0, 0.55)) {
+        const send = Math.min(inv.carved, this.truck.maxCapacity - this.truck.blocksCount, vacStats.batch);
+        inv.carved -= send;
+        this.vacRecoilT = 1.0;
+        this.audio.playVacuumSpit();
+        this.actionCooldown = vacStats.rate;
+        this._spawnFlyingBlock(nozzlePos, this.truck.getCargoBedWorldPos(), false, 1.05, () => {
+          this.truck.loadBlocks(send);
+          this.audio.playStoneThud(1.25);
+          this.callbacks.onStatsChanged?.();
+        }, 0.26);
+        this.callbacks.onStatsChanged?.();
+        return;
+      }
+
+      // Target C: Carving Bench
       const bPos = this.sceneManager.stations.bench.position;
       if (inv.rough > 0 && this._isAimingNear(bPos, vacStats.range, 0.45)) {
         const send = Math.min(inv.rough, vacStats.batch);
         inv.rough -= send;
+        this.vacRecoilT = 1.0;
         this.audio.playVacuumSpit();
         this.actionCooldown = vacStats.rate * 1.2;
         const target = new THREE.Vector3(bPos.x - 0.2, bPos.y + 1.5, bPos.z);
@@ -1130,11 +1479,12 @@ export class InteractionLoop {
         return;
       }
 
-      // Target C: Spit carved blocks onto the Wooden Sled deck from a distance!
+      // Target D: Wooden Sled
       if (inv.carved > 0 && s.blocksCount < s.maxCapacity &&
           this._isAimingNear(s.position, vacStats.range + 1.5, 0.5)) {
         const send = Math.min(inv.carved, s.maxCapacity - s.blocksCount, vacStats.batch);
         inv.carved -= send;
+        this.vacRecoilT = 1.0;
         this.audio.playVacuumSpit();
         this.actionCooldown = vacStats.rate;
         const deckPos = s.position.clone().add(new THREE.Vector3(0, 1.0, 0));
@@ -1148,57 +1498,79 @@ export class InteractionLoop {
         return;
       }
 
-      // Target D: Rapid-fire carved blocks straight into highlighted golden ghost slots on Pyramid!
+      // Target E: Pyramid Ghost Slot
       if (this.rayResult?.placeCell && (inv.carved > 0 || this.state.sandbox)) {
+        this.vacRecoilT = 1.0;
         this._executePyramidPlacement(vacStats.rate, true);
         return;
       }
 
       if (isInitialPress) {
-        this.callbacks.onToast?.('Aim at Auto-Carver, Sled, or Pyramid ghost slot to Spit blocks!');
+        this.callbacks.onToast?.('Visez la Machine, la Benne ouverte, le Traîneau ou la Pyramide !');
       }
       this.actionCooldown = 0.28;
       return;
     }
 
-    // STEP 1: QUARRYING (Copper Pickaxe / Bronze Drill / Pneumatic Jackhammer)
+    // STEP 1: QUARRYING (Weighty Multi-Phase Pickaxe Swing / Auger Drill / Pneumatic Jackhammer)
     if (act === 'MINE') {
-      this.swingT = 1.0;
-      this.drillVibe = 1.0;
       this.actionCooldown = pickStats.swingCooldown;
-
-      if (pickStats.toolKind === 'jackhammer') this.audio.playJackhammer();
-      else if (pickStats.toolKind === 'drill') this.audio.playDrillAuger();
-      else this.audio.playPickaxeStrike();
-
       const strikePt = this.sceneManager.stations.quarry.strikeTarget.clone();
       strikePt.y = Math.max(1.5, Math.min(4.8, this.physics.player.position.y + 2.1));
       strikePt.z = Math.max(115, Math.min(129, this.physics.player.position.z));
 
-      this.physics.spawnQuarryRocks(strikePt, pickStats.rocksPerStrike);
-      const sparkCount = pickStats.toolKind === 'jackhammer' ? 12 : (pickStats.toolKind === 'drill' ? 9 : 6);
-      this.physics.spawnParticles(strikePt, sparkCount, 0xffe07d, 4.6, -12.0, 0.34, 0.68);
-      this.physics.spawnDustCloud(strikePt, pickStats.toolKind === 'jackhammer' ? 6 : 4, 0xebd09a, 1.95);
-      this.state.stats.stonesQuarried += pickStats.rocksPerStrike;
-      this.callbacks.onStatsChanged?.();
+      const applyRockImpact = () => {
+        this.drillVibe = 1.0;
+        if (pickStats.toolKind === 'jackhammer') this.audio.playJackhammer();
+        else if (pickStats.toolKind === 'drill') this.audio.playDrillAuger();
+        else this.audio.playPickaxeStrike();
+
+        this.physics.spawnQuarryRocks(strikePt, pickStats.rocksPerStrike);
+        const sparkCount = pickStats.toolKind === 'jackhammer' ? 12 : (pickStats.toolKind === 'drill' ? 9 : 7);
+        this.physics.spawnParticles(strikePt, sparkCount, 0xffe07d, 4.6, -12.0, 0.34, 0.68);
+        this.physics.spawnDustCloud(strikePt, pickStats.toolKind === 'jackhammer' ? 6 : 4, 0xebd09a, 1.95);
+        this.state.stats.stonesQuarried += pickStats.rocksPerStrike;
+        this.callbacks.onStatsChanged?.();
+      };
+
+      if (pickStats.toolKind === 'pickaxe') {
+        this._startPickaxeSwing(applyRockImpact);
+      } else {
+        applyRockImpact();
+      }
       return;
     }
 
-    // STEP 1b: MANUAL GRAB OF FALLEN ROCKS
+    // Practice/Air Pickaxe Swing or Hand Reach when not at quarry
+    if (act === 'SWING_PICK') {
+      if (this.state.activeTool === 'drill' && pickStats.toolKind === 'pickaxe') {
+        this._startPickaxeSwing(() => { this.audio.playUiClick(); });
+        this.actionCooldown = pickStats.swingCooldown;
+      } else {
+        this.handReachT = 1.0;
+        if (isInitialPress && this.state.activeTool === 'drill') {
+          this.callbacks.onToast?.('Approchez-vous de la falaise de la Carrière à l’Ouest !');
+        }
+        this.actionCooldown = 0.35;
+      }
+      return;
+    }
+
     if (act === 'GRAB') {
       const rock = this.physics.findNearestQuarryRock(this.physics.player.position, 3.8);
       if (rock && inv.rough + inv.carved < this.state.getCarryCapacity()) {
+        this.handReachT = 1.0;
         this._scoopRock(rock);
         this.actionCooldown = 0.1;
       }
       return;
     }
 
-    // FEED / TAKE AUTO-CARVER (HANDS MODE)
     if (act === 'FEED_CARVER') {
       if (inv.rough <= 0 || ac.inputQueue >= ac.hopperCapacity) return;
       const send = Math.min(inv.rough, ac.hopperCapacity - ac.inputQueue, Math.max(pickStats.transferBatch, bpStats.pickupBatch));
       inv.rough -= send;
+      this.handReachT = 1.0;
       this.actionCooldown = 0.14;
       this.audio.playPickup(1);
       this._spawnFlyingBlock(this._getHandWorldPos(), ac.getHopperWorldPos(), true, 0.55, () => {
@@ -1214,6 +1586,7 @@ export class InteractionLoop {
       const free = this.state.getCarryCapacity() - (inv.rough + inv.carved);
       if (ac.outputStack <= 0 || free <= 0) return;
       const take = ac.takeCarved(Math.min(free, Math.max(pickStats.transferBatch, bpStats.pickupBatch)));
+      this.handReachT = 1.0;
       this.actionCooldown = 0.12;
       this.audio.playPickup(3);
       this._spawnFlyingBlock(ac.getOutputWorldPos(), this._getHandWorldPos(), false, 0.45, () => {
@@ -1224,7 +1597,6 @@ export class InteractionLoop {
       return;
     }
 
-    // STEP 2: STONEMASON CARVING WORKBENCH
     if (act === 'CARVE') {
       if (inv.rough <= 0) return;
       this.swingT = 1.0;
@@ -1249,11 +1621,11 @@ export class InteractionLoop {
       return;
     }
 
-    // STEP 3a: LOAD CARVED BLOCKS ONTO WOODEN SLED
     if (act === 'LOAD') {
       if (inv.carved <= 0 || s.blocksCount >= s.maxCapacity) return;
       const toLoad = Math.min(inv.carved, s.maxCapacity - s.blocksCount, Math.max(pickStats.transferBatch, bpStats.pickupBatch));
       inv.carved -= toLoad;
+      this.handReachT = 1.0;
       this.actionCooldown = 0.12;
       this.audio.playPickup(1);
 
@@ -1268,13 +1640,13 @@ export class InteractionLoop {
       return;
     }
 
-    // STEP 3b: UNLOAD / GRAB CARVED BLOCKS FROM SLED
     if (act === 'UNLOAD') {
       const freeSpace = this.state.getCarryCapacity() - (inv.rough + inv.carved);
       if (s.blocksCount <= 0 || freeSpace <= 0) return;
       const toGrab = Math.min(s.blocksCount, freeSpace, Math.max(pickStats.transferBatch, bpStats.pickupBatch));
       s.blocksCount -= toGrab;
       this.physics.syncSledCargoVisuals();
+      this.handReachT = 1.0;
       this.actionCooldown = 0.12;
       this.audio.playPickup(3);
 
@@ -1287,37 +1659,30 @@ export class InteractionLoop {
       return;
     }
 
-    // STEP 4: INSIDE-THE-PYRAMID MANUAL PLACEMENT
     if (act === 'PLACE') {
       if (!this.rayResult?.placeCell) return;
       if (!this.state.sandbox && inv.carved <= 0) {
-        if (isInitialPress) this.callbacks.onToast?.('Carve limestone or grab blocks from your sled!');
+        if (isInitialPress) this.callbacks.onToast?.('Taillez des blocs ou prenez-en depuis le camion / traîneau !');
         this.actionCooldown = 0.35;
         return;
       }
+      this.handReachT = 1.0;
       this._executePyramidPlacement(bpStats.placeCooldown, false);
       return;
     }
 
-    // STEP 4b: REMOVE MODE
     if (act === 'REMOVE' && this.rayResult?.hitCell) {
       const { gx, y, gz } = this.rayResult.hitCell;
       if (this.pyramid.removeBlock(gx, y, gz)) {
+        this.handReachT = 1.0;
         this.actionCooldown = 0.18;
         const wc = this.pyramid.cellToWorld(gx, y, gz);
         this.physics.spawnParticles(wc, 6, 0xe8c78a, 2.5, -8.5, 0.4, 0.85);
         this.audio.playRockClack(0.85);
-        if (!this.state.sandbox && inv.rough + inv.carved < this.state.getCarryCapacity()) {
-          inv.carved++;
-        }
+        if (!this.state.sandbox && inv.rough + inv.carved < this.state.getCarryCapacity()) inv.carved++;
         this.callbacks.onStatsChanged?.();
       }
       return;
-    }
-
-    if (act === 'MINE_HINT' && isInitialPress) {
-      this.callbacks.onToast?.('Walk West to the Quarry Cliff to drill sandstone!');
-      this.actionCooldown = 0.45;
     }
   }
 
@@ -1391,7 +1756,48 @@ export class InteractionLoop {
     const p = this.physics.player;
     const s = this.physics.sled;
 
-    // 1. Smooth 0.3s sled attach lerp
+    // A. DRIVING MODE (Seated inside the Diegetic Cargo Truck Cab!)
+    if (this.truck.driverSeated) {
+      let throttle = 0;
+      if (this.pedalGas || this.keys.has('KeyW') || this.keys.has('ArrowUp')) throttle += 1;
+      if (this.pedalBrake || this.keys.has('KeyS') || this.keys.has('ArrowDown')) throttle -= 1;
+      if (Math.abs(this.joyVec.y) > 0.25 && !this.pedalGas && !this.pedalBrake) {
+        throttle = this.joyVec.y;
+      }
+
+      let steer = -this.joyVec.x; // joy left (-x) -> positive steerAngle (turn left)
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steer += 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steer -= 1;
+      this.truck.inputThrottle = Math.max(-1, Math.min(1, throttle));
+      this.truck.inputSteer = Math.max(-1, Math.min(1, steer));
+
+      this.truck.update(dt);
+      this.village.update(dt, this.truck.position);
+      this.autoCarver.update(dt, this.truck.position, this.state, () => this.callbacks.onStatsChanged?.());
+      this.physics._updateParticles(dt);
+
+      // Lock player coordinates to truck cab & position camera cleanly in driver's seat!
+      p.position.copy(this.truck.position);
+      const eye = this.truck.getDriverEyeWorldPos(this._tmpV);
+      this.camera.position.copy(eye);
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.y = this.truck.yaw + Math.PI + this.driverLookYaw;
+      this.camera.rotation.x = this.driverLookPitch;
+      this.camera.rotation.z = 0;
+
+      this.vmRoot.visible = false;
+      for (const gs of this.ghostSlots) gs.group.visible = false;
+      this._updateFlyingBlocks(dt);
+      this.callbacks.onTruckHudTick?.();
+      return;
+    }
+
+    // B. ON-FOOT MODE
+    // 1. Update truck doors/idle physics & village doors/lights
+    this.truck.update(dt);
+    this.village.update(dt, p.position);
+
+    // 2. Smooth 0.3s sled attach lerp
     if (this.sledAttachLerp.active) {
       this.sledAttachLerp.t += dt / ANIM_DURATION;
       const e = easeOutCubic(this.sledAttachLerp.t);
@@ -1400,7 +1806,7 @@ export class InteractionLoop {
       if (this.sledAttachLerp.t >= 1) this.sledAttachLerp.active = false;
     }
 
-    // 2. Movement input
+    // 3. Movement input
     let moveFwd = this.joyVec.y;
     let moveRight = this.joyVec.x;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) moveFwd += 1;
@@ -1412,7 +1818,15 @@ export class InteractionLoop {
       this.physics.update(dt, moveFwd, moveRight, this.wantsJump);
     }
 
-    // 3. First-person camera with subtle drilling percussion micro-shake
+    // Auto-return fuel nozzle if player walks too far from pump (> 10m hose length)
+    if (this.activePump) {
+      const hoseDist = Math.hypot(p.position.x - this.activePump.position.x, p.position.z - this.activePump.position.z);
+      if (hoseDist > 10.5) {
+        this.returnFuelNozzle();
+      }
+    }
+
+    // 4. First-person camera with subtle drilling/impact shake
     const horizSpeed = Math.hypot(p.velocity.x, p.velocity.z);
     if (horizSpeed > 0.35 && p.grounded) {
       this.bobPhase += dt * (s.isTowed ? 7.2 : 10.2);
@@ -1420,8 +1834,8 @@ export class InteractionLoop {
     const bobY = Math.sin(this.bobPhase) * 0.035 * Math.min(1, horizSpeed / 5);
     let shakeX = 0, shakeY = 0;
     if (this.drillVibe > 0) {
-      this.drillVibe = Math.max(0, this.drillVibe - dt * 5.0);
-      const amp = this.drillVibe * (this.state.upgrades.pickaxe >= 3 ? 0.022 : 0.011);
+      this.drillVibe = Math.max(0, this.drillVibe - dt * 5.2);
+      const amp = this.drillVibe * (this.state.upgrades.pickaxe >= 3 ? 0.022 : 0.013);
       shakeX = (Math.random() - 0.5) * amp;
       shakeY = (Math.random() - 0.5) * amp;
     }
@@ -1431,11 +1845,19 @@ export class InteractionLoop {
     this.camera.rotation.x = p.pitch;
     this.camera.rotation.z = 0;
 
-    // 4. Rapid multi-block auto-scoop of nearby fallen quarry rocks (scales with Backpack tier!)
+    // 5. Update dynamic black gas pump hose if holding a fuel nozzle
+    if (this.activePump) {
+      const hoseEnd = this.currentAction.id === 'REFUEL_TRUCK'
+        ? this.truck.getFuelCapWorldPos(this._tmpV2)
+        : this._getHandWorldPos(this._tmpV2);
+      this.village.updateActiveHose(this.activePump, hoseEnd);
+    }
+
+    // 6. Auto-scoop fallen quarry rocks
     const cap = this.state.getCarryCapacity();
     const bpStats = this.state.getBackpackStats();
     let heldNow = this.state.inventory.rough + this.state.inventory.carved;
-    if (!s.isTowed && heldNow < cap) {
+    if (!s.isTowed && !this.activePump && heldNow < cap) {
       const scoops = Math.min(bpStats.pickupBatch, cap - heldNow);
       for (let k = 0; k < scoops; k++) {
         const rock = this.physics.findNearestQuarryRock(p.position, 2.6);
@@ -1445,12 +1867,10 @@ export class InteractionLoop {
       }
     }
 
-    // 5. Update Automatic Stone-Carving Machine processing in real time!
-    this.autoCarver.update(dt, p.position, this.state, () => {
-      this.callbacks.onStatsChanged?.();
-    });
+    // 7. Update Auto-Carver machine
+    this.autoCarver.update(dt, p.position, this.state, () => this.callbacks.onStatsChanged?.());
 
-    // 6. Detect Sled Delivery into Pyramid Construction Zone (z <= 111.5)
+    // 8. Sled delivery detection
     if (this.sledLoadedAtCamp && s.position.z <= 111.5 && s.blocksCount > 0) {
       this.sledLoadedAtCamp = false;
       this.state.stats.sledDeliveriesTotal++;
@@ -1469,18 +1889,11 @@ export class InteractionLoop {
       this.sledLoadedAtCamp = true;
     }
 
-    // 7. Evaluate contextual action & continuous hold
-    const prevId = this.currentAction.id;
-    const prevSled = this.currentAction.canSledToggle;
-    const prevMode = this.currentAction.showModeToggle;
-    const prevVac = this.currentAction.showVacuumToggle;
+    // 9. Context evaluation & hold actions
+    const prevKey = `${this.currentAction.id}|${this.currentAction.canSledToggle}|${this.currentAction.showModeToggle}|${this.currentAction.showVacuumToggle}|${this.currentAction.showEnterTruck}|${this.currentAction.showFuelTypeToggle}|${this.currentAction.showTailgateBedLoad}|${this.currentAction.label}`;
     this._evaluateContext();
-    if (
-      prevId !== this.currentAction.id ||
-      prevSled !== this.currentAction.canSledToggle ||
-      prevMode !== this.currentAction.showModeToggle ||
-      prevVac !== this.currentAction.showVacuumToggle
-    ) {
+    const nextKey = `${this.currentAction.id}|${this.currentAction.canSledToggle}|${this.currentAction.showModeToggle}|${this.currentAction.showVacuumToggle}|${this.currentAction.showEnterTruck}|${this.currentAction.showFuelTypeToggle}|${this.currentAction.showTailgateBedLoad}|${this.currentAction.label}`;
+    if (prevKey !== nextKey) {
       this.callbacks.onActionContextChanged?.(this.currentAction, this.placeMode, this.vacuumMode);
     }
 
@@ -1489,7 +1902,7 @@ export class InteractionLoop {
       this.triggerPrimaryAction(false);
     }
 
-    // 8. Workbench visual block indicator
+    // 10. Workbench block indicator
     const distBench = Math.hypot(
       p.position.x - this.sceneManager.stations.bench.position.x,
       p.position.z - this.sceneManager.stations.bench.position.z
@@ -1501,7 +1914,7 @@ export class InteractionLoop {
       this.sceneManager.benchCarvedBlockMesh.visible = false;
     }
 
-    // 9. Ghost preview, 3D tool viewmodels, & flying blocks
+    // 11. Ghost previews, procedural first-person viewmodels, & flying blocks
     this._updateGhostPreview();
     this._updateViewmodel(dt, horizSpeed);
     this._updateFlyingBlocks(dt);
@@ -1509,7 +1922,7 @@ export class InteractionLoop {
 
   _updateGhostPreview() {
     for (const s of this.ghostSlots) s.group.visible = false;
-    if (this.state.mode !== 'PLAYING' || this.physics.sled.isTowed || !this.rayResult) return;
+    if (this.state.mode !== 'PLAYING' || this.physics.sled.isTowed || this.truck.driverSeated || !this.rayResult) return;
 
     const pulse = 0.72 + Math.sin(this.sceneManager.elapsed * 5.2) * 0.24;
 
@@ -1548,6 +1961,14 @@ export class InteractionLoop {
     }
   }
 
+  /**
+   * Fluid, weighty procedural viewmodel animations:
+   * - Pickaxe: Idle breathing sway -> anticipation wind-up raise -> fast downward chop + wrist snap ->
+   *   45ms hit-stop impact freeze -> smooth damped recovery!
+   * - Drill / Jackhammer: rapid vibration, spinning auger/gears, reciprocating chisel head.
+   * - Vacuum: spinning turbine fan, swirling vortex cone, spring recoil kick.
+   * - Hands / Fuel Nozzle / Truck Keys: dedicated tactile animations.
+   */
   _updateViewmodel(dt, horizSpeed) {
     const act = this.currentAction.id;
     const inv = this.state.inventory;
@@ -1555,82 +1976,182 @@ export class InteractionLoop {
     const pKind = this.state.getPickaxeStats().toolKind;
     const isTowing = this.physics.sled.isTowed;
 
-    this.vmRoot.visible = this.state.mode === 'PLAYING' && !isTowing;
+    this.vmRoot.visible = this.state.mode === 'PLAYING' && !isTowing && !this.truck.driverSeated;
     if (!this.vmRoot.visible) return;
 
-    // Hide all first, then activate the exact equipped tool or held block
-    this.vmPickaxe.visible = false;
+    // Hide all first
+    this.vmPickaxePivot.visible = false;
     this.vmDrill.visible = false;
     this.vmJackhammer.visible = false;
     this.vmVacuum.visible = false;
     this.vmChisel.visible = false;
     this.vmCarvedBlock.visible = false;
     this.vmRoughBlock.visible = false;
+    this.vmHands.visible = false;
+    this.vmTruckKeys.visible = false;
+    this.vmFuelNozzle.visible = false;
     this.vmVacuumVortex.visible = false;
 
-    if (tool === 'vacuum') {
+    const elapsed = this.sceneManager.elapsed;
+    const breathY = Math.sin(elapsed * 2.2) * 0.008;
+    const breathRot = Math.cos(elapsed * 1.6) * 0.015;
+
+    if (this.activePump) {
+      this.vmFuelNozzle.visible = true;
+      const pumpVibe = this.actionHeld && act === 'REFUEL_TRUCK' ? Math.sin(elapsed * 45) * 0.006 : 0;
+      this.vmFuelNozzle.position.set(0.24, -0.25 + breathY + pumpVibe, -0.64);
+      this.vmFuelNozzle.rotation.set(act === 'REFUEL_TRUCK' ? -0.35 : 0.05, -0.25, 0);
+    } else if (tool === 'truck_keys') {
+      this.vmTruckKeys.visible = true;
+      if (this.keyJingleT > 0) this.keyJingleT = Math.max(0, this.keyJingleT - dt * 3.5);
+      const jingle = Math.sin(this.keyJingleT * Math.PI * 5) * 0.25 * this.keyJingleT;
+      this.vmTruckKeys.position.set(0.24, -0.26 + breathY, -0.60 - this.keyJingleT * 0.06);
+      this.vmTruckKeys.rotation.set(0.15 + jingle, -0.35, jingle * 1.4);
+    } else if (tool === 'vacuum') {
       this.vmVacuum.visible = true;
       const spinRate = this.actionHeld ? (this.vacuumMode === 'SUCTION' ? 24 : -28) : 4.5;
       this.vacSpin += dt * spinRate;
       this.vmVacuumFan.rotation.z = this.vacSpin;
       const sucking = this.actionHeld && this.vacuumMode === 'SUCTION';
       this.vmVacuumVortex.visible = sucking;
-      this.vacVortexUniforms.uTime.value = this.sceneManager.elapsed;
+      this.vacVortexUniforms.uTime.value = elapsed;
       this.vacVortexUniforms.uIntensity.value = sucking ? 1.0 : 0.0;
-      // Subtle recoil kick in SPIT mode
-      const kick = (this.actionHeld && this.vacuumMode === 'SPIT') ? Math.sin(this.sceneManager.elapsed * 38) * 0.02 : 0;
-      this.vmVacuum.position.z = -0.66 + kick;
+
+      if (this.vacRecoilT > 0) this.vacRecoilT = Math.max(0, this.vacRecoilT - dt * 6.0);
+      const recoil = Math.sin(this.vacRecoilT * Math.PI) * 0.075;
+      this.vmVacuum.position.set(0.24, -0.25 + breathY, -0.66 + recoil);
+      this.vmVacuum.rotation.set(0.04 + recoil * 1.4, -0.14, 0);
     } else if (tool === 'drill' || act === 'MINE') {
       if (pKind === 'jackhammer') {
         this.vmJackhammer.visible = true;
         const speed = this.actionHeld ? 36 : 4;
         this.drillSpin += dt * speed;
         this.vmJackGear.rotation.x = this.drillSpin;
-        const stroke = this.actionHeld ? Math.sin(this.sceneManager.elapsed * 58) * 0.06 : 0;
+        const stroke = this.actionHeld ? Math.sin(elapsed * 58) * 0.065 : 0;
         this.vmJackBit.position.z = -0.24 + stroke;
-        this.vmJackhammer.position.y = -0.25 + (this.actionHeld ? (Math.random() - 0.5) * 0.015 : 0);
+        this.vmJackhammer.position.set(0.22, -0.25 + breathY + (this.actionHeld ? (Math.random() - 0.5) * 0.016 : 0), -0.66 + stroke * 0.25);
       } else if (pKind === 'drill') {
         this.vmDrill.visible = true;
         const speed = this.actionHeld ? 26 : 3.5;
         this.drillSpin += dt * speed;
         this.vmDrillAuger.rotation.z = this.drillSpin;
         this.vmDrillGear.rotation.x = this.drillSpin * 0.7;
-        this.vmDrill.position.z = -0.68 - (this.actionHeld ? 0.035 : 0);
+        const push = this.actionHeld ? 0.045 : 0;
+        const vib = this.actionHeld ? (Math.random() - 0.5) * 0.012 : 0;
+        this.vmDrill.position.set(0.24 + vib, -0.26 + breathY + vib, -0.68 - push);
       } else {
-        this.vmPickaxe.visible = true;
+        this.vmPickaxePivot.visible = true;
+        this._stepPickaxeProceduralSwing(dt, breathY, breathRot);
       }
     } else if (act === 'CARVE') {
       this.vmChisel.visible = true;
     } else if (inv.carved > 0 || this.state.sandbox) {
       this.vmCarvedBlock.visible = true;
+      this.vmCarvedBlock.position.set(0.25, -0.30 + breathY, -0.68 - Math.sin(this.handReachT * Math.PI) * 0.14);
     } else if (inv.rough > 0) {
       this.vmRoughBlock.visible = true;
+      this.vmRoughBlock.position.set(0.25, -0.30 + breathY, -0.68 - Math.sin(this.handReachT * Math.PI) * 0.14);
     } else {
-      // Empty hands default to showing current starter/drill tool
-      if (pKind === 'jackhammer') this.vmJackhammer.visible = true;
-      else if (pKind === 'drill') this.vmDrill.visible = true;
-      else this.vmPickaxe.visible = true;
+      // Empty Hands with smooth grab/place/door-open reach arc!
+      this.vmHands.visible = true;
+      const reach = Math.sin(this.handReachT * Math.PI);
+      this.vmHands.position.set(-reach * 0.06, breathY + reach * 0.07, -reach * 0.22);
+      this.vmHands.rotation.set(reach * 0.28, reach * 0.18, 0);
     }
 
-    // Smooth walk sway
+    // Decay hand reach arc & chisel tap
+    if (this.handReachT > 0) this.handReachT = Math.max(0, this.handReachT - dt * 4.5);
+
     const swayX = Math.cos(this.bobPhase * 0.5) * 0.018 * Math.min(1, horizSpeed / 5);
     const swayY = Math.abs(Math.sin(this.bobPhase * 0.5)) * 0.02 * Math.min(1, horizSpeed / 5);
     this.vmRoot.position.set(swayX, -swayY, 0);
 
-    // Pickaxe & chisel swing arc
     if (this.swingT > 0) {
       this.swingT = Math.max(0, this.swingT - dt * 4.2);
       const swingCurve = Math.sin(this.swingT * Math.PI);
-      this.vmPickaxe.rotation.x = 0.22 - swingCurve * 1.15;
-      this.vmPickaxe.position.z = -0.78 - swingCurve * 0.14;
       this.vmChisel.position.y = -swingCurve * 0.12;
       this.vmChisel.rotation.x = swingCurve * 0.45;
     } else {
-      this.vmPickaxe.rotation.x = 0.22;
-      this.vmPickaxe.position.z = -0.78;
       this.vmChisel.position.y = 0;
       this.vmChisel.rotation.x = 0;
     }
+  }
+
+  /**
+   * 5-phase procedural Pickaxe swing:
+   * idle (breathing) -> windup (0.085s raise) -> strike (0.09s fast downward arc + wrist snap)
+   * -> hitstop (0.045s freeze + impact callback!) -> recover (0.22s smooth ease back to idle).
+   */
+  _stepPickaxeProceduralSwing(dt, breathY, breathRot) {
+    const a = this.pickAnim;
+    let rotX = 0, rotY = 0, rotZ = 0;
+    let posX = 0.28, posY = -0.32 + breathY, posZ = -0.74;
+
+    if (a.phase === 'idle') {
+      rotZ = breathRot;
+    } else if (a.phase === 'windup') {
+      a.t += dt / 0.085;
+      const e = easeOutCubic(Math.min(1, a.t));
+      // Raise pickaxe upward & cock wrist back in anticipation
+      rotX = e * 0.52;
+      rotY = e * 0.16;
+      rotZ = -e * 0.22;
+      posY += e * 0.14;
+      posZ += e * 0.07;
+      if (a.t >= 1) {
+        a.phase = 'strike';
+        a.t = 0;
+      }
+    } else if (a.phase === 'strike') {
+      a.t += dt / 0.09;
+      const e = Math.min(1, a.t * a.t); // accelerating downward heavy strike!
+      rotX = 0.52 - e * 1.72; // fast downward chop to -1.20 rad!
+      rotY = 0.16 + e * 0.22;
+      rotZ = -0.22 + e * 0.46; // crisp wrist snap diagonally across screen
+      posX -= e * 0.11;
+      posY += 0.14 - e * 0.24;
+      posZ += 0.07 - e * 0.23;
+      if (a.t >= 1) {
+        a.phase = 'hitstop';
+        a.t = 0;
+        if (a.pendingImpact) {
+          const fn = a.pendingImpact;
+          a.pendingImpact = null;
+          fn();
+        }
+      }
+    } else if (a.phase === 'hitstop') {
+      a.t += dt / 0.045;
+      // Micro-freeze at point of contact with tiny metallic quiver
+      const quiver = (Math.random() - 0.5) * 0.03;
+      rotX = -1.20 + quiver;
+      rotY = 0.38;
+      rotZ = 0.24 + quiver;
+      posX -= 0.11;
+      posY -= 0.10;
+      posZ -= 0.16;
+      if (a.t >= 1) {
+        a.phase = 'recover';
+        a.t = 0;
+      }
+    } else if (a.phase === 'recover') {
+      a.t += dt / 0.22;
+      const e = easeOutCubic(Math.min(1, a.t));
+      const inv = 1 - e;
+      rotX = -1.20 * inv;
+      rotY = 0.38 * inv;
+      rotZ = 0.24 * inv + breathRot * e;
+      posX -= 0.11 * inv;
+      posY -= 0.10 * inv;
+      posZ -= 0.16 * inv;
+      if (a.t >= 1) {
+        a.phase = 'idle';
+        a.t = 0;
+      }
+    }
+
+    this.vmPickaxePivot.position.set(posX, posY, posZ);
+    this.vmPickaxePivot.rotation.set(rotX, rotY, rotZ);
   }
 
   _updateFlyingBlocks(dt) {

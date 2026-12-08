@@ -234,6 +234,10 @@
     <!-- Bottom-Right Contextual Controls + Terracotta Action Seal -->
     <div class="hud-right-controls">
       <div class="hud-context-pills">
+        <button class="ctx-pill gold hidden" id="btn-enter-truck">🚛 CONDUIRE</button>
+        <button class="ctx-pill gold hidden" id="btn-truck-bed-load">📦 CHARGER</button>
+        <button class="ctx-pill fuel-pill hidden" id="btn-fuel-type">⛽ Gazole</button>
+        <button class="ctx-pill parchment hidden" id="btn-return-nozzle">⛽ Raccrocher</button>
         <button class="ctx-pill gold hidden" id="btn-pull-sled">🛷 PULL SLED</button>
         <button class="ctx-pill vacuum-suction hidden" id="btn-vacuum-mode">🌀 Mode: SUCTION</button>
         <button class="ctx-pill parchment hidden" id="btn-place-mode">Mode: PLACE · 1×1</button>
@@ -245,25 +249,48 @@
       </button>
     </div>
 
-    <!-- Bottom Quick-Switch Egyptian Papyrus & Gold Tool Hotbar -->
-    <nav id="tool-hotbar" class="tool-hotbar" aria-label="Quick Tool Switcher">
-      <button class="hotbar-slot active" data-tool="hands" id="slot-hands">
-        <span class="hb-icon">🤲</span>
-        <span class="hb-label">Hands/Sled</span>
-      </button>
-      <button class="hotbar-slot" data-tool="drill" id="slot-drill">
-        <span class="hb-icon">⛏️</span>
-        <span class="hb-label" id="slot-drill-label">Pickaxe</span>
-      </button>
-      <button class="hotbar-slot" data-tool="vacuum" id="slot-vacuum">
-        <span class="hb-icon">🌀</span>
-        <span class="hb-label" id="slot-vacuum-label">Vacuum 🔒</span>
-      </button>
-      <button class="hotbar-slot" data-tool="carver" id="slot-carver">
-        <span class="hb-icon">⚙️</span>
-        <span class="hb-label" id="slot-carver-label">Carver 🔒</span>
-      </button>
-    </nav>
+    <!-- Bottom-Center Tactile Circular Radial Tool Wheel Trigger ("Roue des Outils") -->
+    <button id="btn-radial-wheel" class="radial-wheel-trigger" aria-label="Roue des Outils" title="Roue des Outils (Maintenir & Glisser ou Toucher)">
+      <span class="rwt-ring" aria-hidden="true"></span>
+      <span class="rwt-icon" id="wheel-trigger-icon">🤲</span>
+      <span class="rwt-label" id="wheel-trigger-label">Mains</span>
+    </button>
+
+    <!-- Expanded 5-Wedge Radial Tool Wheel Overlay -->
+    <div id="radial-wheel-overlay" class="rw-overlay hidden"></div>
+
+    <!-- Diegetic Cargo Truck Driving HUD (Visible ONLY when seated in driver's cab) -->
+    <div id="driving-hud" class="driving-hud hidden" aria-label="Commandes Camion">
+      <div class="drv-cockpit-dock">
+        <div class="drv-telemetry">
+          <span id="drv-speed">0 km/h</span>
+          <span class="drv-sep">•</span>
+          <span id="drv-fuel">⛽ 62%</span>
+          <span class="drv-sep">•</span>
+          <span id="drv-cargo">🧱 0/60</span>
+        </div>
+        <div class="drv-cockpit-strip">
+          <button class="drv-btn ignition" id="drv-ignition" title="Clé de contact (I)">🔑 OFF</button>
+          <button class="drv-btn handbrake active" id="drv-handbrake" title="Frein à main (Espace)">🅿️ FREIN</button>
+          <button class="drv-btn" id="drv-lights" title="Phares (L)">💡</button>
+          <button class="drv-btn" id="drv-door-l" title="Porte Gauche">🚪G</button>
+          <button class="drv-btn" id="drv-door-r" title="Porte Droite">🚪D</button>
+          <button class="drv-btn" id="drv-horn" title="Klaxon (H)">📢</button>
+          <button class="drv-btn exit" id="drv-exit" title="Descendre (E)">SORTIR</button>
+        </div>
+      </div>
+
+      <div class="drv-pedals">
+        <button class="drv-pedal brake" id="drv-brake" aria-label="Frein / Marche Arrière">
+          <span class="pedal-icon">🛑</span>
+          <span class="pedal-lbl">FREIN/R</span>
+        </button>
+        <button class="drv-pedal gas" id="drv-gas" aria-label="Accélérateur">
+          <span class="pedal-icon">⚡</span>
+          <span class="pedal-lbl">GAZ</span>
+        </button>
+      </div>
+    </div>
   </div>
 
   <!-- ==================== MODALS & TOAST ==================== -->

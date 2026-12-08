@@ -505,4 +505,239 @@ export class SynthAudio {
     osc.start(t);
     osc.stop(t + 0.23);
   }
+
+  /** Subtle golden detent tick when sliding across Radial Tool Wheel wedges */
+  playWheelTick(pitchOffset = 0) {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(760 + pitchOffset * 55, t);
+    osc.frequency.exponentialRampToValueAtTime(420 + pitchOffset * 35, t + 0.028);
+    g.gain.setValueAtTime(0.09, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.032);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.035);
+  }
+
+  /** Mechanical door latch click + creak (metallic for truck, woody for village buildings) */
+  playDoorOpen(isMetal = true) {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+
+    // 1. Crisp latch click
+    const click = this.ctx.createOscillator();
+    const cg = this.ctx.createGain();
+    click.type = 'triangle';
+    click.frequency.setValueAtTime(isMetal ? 1280 : 620, t);
+    click.frequency.exponentialRampToValueAtTime(isMetal ? 420 : 240, t + 0.04);
+    cg.gain.setValueAtTime(0.18, t);
+    cg.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
+    click.connect(cg);
+    cg.connect(this.masterGain);
+    click.start(t);
+    click.stop(t + 0.05);
+
+    // 2. Subtle hinge creak sweep
+    const creak = this.ctx.createOscillator();
+    const kg = this.ctx.createGain();
+    creak.type = 'sawtooth';
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(isMetal ? 620 : 390, t + 0.04);
+    bp.Q.value = 5.0;
+    creak.frequency.setValueAtTime(isMetal ? 280 : 195, t + 0.04);
+    creak.frequency.linearRampToValueAtTime(isMetal ? 355 : 235, t + 0.24);
+    kg.gain.setValueAtTime(0.001, t + 0.04);
+    kg.gain.linearRampToValueAtTime(0.065, t + 0.09);
+    kg.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+    creak.connect(bp);
+    bp.connect(kg);
+    kg.connect(this.masterGain);
+    creak.start(t + 0.04);
+    creak.stop(t + 0.30);
+  }
+
+  /** Heavy door close thud (metallic cab slam or solid wooden door shut) */
+  playDoorClose(isMetal = true) {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+
+    const thud = this.ctx.createOscillator();
+    const tg = this.ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(isMetal ? 135 : 108, t);
+    thud.frequency.exponentialRampToValueAtTime(34, t + 0.16);
+    tg.gain.setValueAtTime(isMetal ? 0.38 : 0.28, t);
+    tg.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    thud.connect(tg);
+    tg.connect(this.masterGain);
+    thud.start(t);
+    thud.stop(t + 0.19);
+
+    if (isMetal) {
+      const clank = this.ctx.createOscillator();
+      const cg = this.ctx.createGain();
+      clank.type = 'triangle';
+      clank.frequency.setValueAtTime(840, t);
+      clank.frequency.exponentialRampToValueAtTime(290, t + 0.08);
+      cg.gain.setValueAtTime(0.15, t);
+      cg.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      clank.connect(cg);
+      cg.connect(this.masterGain);
+      clank.start(t);
+      clank.stop(t + 0.1);
+    }
+  }
+
+  /** Wall light switch or dashboard toggle snap */
+  playLightSwitch(on = true) {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(on ? 1520 : 1080, t);
+    osc.frequency.exponentialRampToValueAtTime(on ? 680 : 480, t + 0.022);
+    g.gain.setValueAtTime(0.12, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.026);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.03);
+  }
+
+  /** Handbrake ratchet pull/release clicks */
+  playHandbrake(engaged = true) {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    const steps = engaged ? 4 : 2;
+    for (let i = 0; i < steps; i++) {
+      const st = t + i * 0.032;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime((engaged ? 900 + i * 110 : 720 - i * 120), st);
+      g.gain.setValueAtTime(0.11, st);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.025);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(st);
+      osc.stop(st + 0.028);
+    }
+  }
+
+  /** Diesel ignition starter crank sound */
+  playIgnitionCrank() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    for (let i = 0; i < 4; i++) {
+      const st = t + i * 0.13;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(92, st);
+      osc.frequency.linearRampToValueAtTime(145, st + 0.08);
+      osc.frequency.linearRampToValueAtTime(78, st + 0.12);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 380;
+      g.gain.setValueAtTime(0.16, st);
+      g.gain.exponentialRampToValueAtTime(0.01, st + 0.125);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(st);
+      osc.stop(st + 0.13);
+    }
+  }
+
+  /** Continuous smooth diesel truck engine oscillator (call every frame) */
+  updateDieselEngine(running, speedRatio = 0, throttle = 0) {
+    if (!this.ctx || this.muted || !running) {
+      if (this._engGain && this.ctx) {
+        this._engGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.08);
+      }
+      return;
+    }
+    if (this.ctx.state !== 'running') return;
+
+    if (!this._engOsc) {
+      this._engOsc = this.ctx.createOscillator();
+      this._engSub = this.ctx.createOscillator();
+      this._engFilter = this.ctx.createBiquadFilter();
+      this._engGain = this.ctx.createGain();
+
+      this._engOsc.type = 'sawtooth';
+      this._engSub.type = 'triangle';
+      this._engFilter.type = 'lowpass';
+      this._engFilter.frequency.value = 220;
+      this._engGain.gain.value = 0.0001;
+
+      this._engOsc.connect(this._engFilter);
+      this._engSub.connect(this._engFilter);
+      this._engFilter.connect(this._engGain);
+      this._engGain.connect(this.masterGain);
+      this._engOsc.start();
+      this._engSub.start();
+    }
+
+    const t = this.ctx.currentTime;
+    const baseHz = 44 + Math.min(1, Math.abs(speedRatio)) * 56 + Math.abs(throttle) * 22;
+    this._engOsc.frequency.setTargetAtTime(baseHz, t, 0.06);
+    this._engSub.frequency.setTargetAtTime(baseHz * 0.5, t, 0.06);
+    this._engFilter.frequency.setTargetAtTime(190 + Math.abs(speedRatio) * 320 + Math.abs(throttle) * 140, t, 0.06);
+    this._engGain.gain.setTargetAtTime(0.085 + Math.abs(throttle) * 0.055, t, 0.08);
+  }
+
+  /** Expedition truck dual-tone horn */
+  playTruckHorn() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    for (const f of [311.13, 392.0]) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, t);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1100;
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.12, t + 0.025);
+      g.gain.setValueAtTime(0.11, t + 0.24);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    }
+  }
+
+  /** Liquid fuel pumping flow sound at the gas station */
+  playFuelFlow() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    if (this._lastFuelSfx && t - this._lastFuelSfx < 0.14) return;
+    this._lastFuelSfx = t;
+
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(920 + Math.random() * 180, t);
+      bp.Q.value = 2.6;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.09, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      src.start(t, Math.random() * 0.5, 0.15);
+    }
+  }
 }
