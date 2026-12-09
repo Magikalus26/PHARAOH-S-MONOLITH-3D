@@ -130,6 +130,7 @@ export class SceneManager {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x7fc1ea);
     this.scene.fog = new THREE.FogExp2(0xf2cfa0, 0.00095);
 
     // Bake lightweight stylized Golden-Hour Desert PMREM Environment Map for realistic PBR sheen
@@ -143,7 +144,7 @@ export class SceneManager {
       64,
       window.innerWidth / Math.max(1, window.innerHeight),
       0.15,
-      1250
+      1800
     );
 
     // Shared High-Definition 512x512 Procedural PBR Materials
@@ -294,7 +295,7 @@ export class SceneManager {
   }
 
   _buildSkyDome() {
-    const skyGeo = new THREE.SphereGeometry(1050, 32, 20);
+    const skyGeo = new THREE.SphereGeometry(900, 32, 20);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -340,7 +341,10 @@ export class SceneManager {
         }
       `
     });
-    this.scene.add(new THREE.Mesh(skyGeo, skyMat));
+    this.skyMesh = new THREE.Mesh(skyGeo, skyMat);
+    this.skyMesh.frustumCulled = false;
+    this.skyMesh.renderOrder = -1000;
+    this.scene.add(this.skyMesh);
   }
 
   /**
@@ -1291,6 +1295,9 @@ export class SceneManager {
   }
 
   render() {
+    if (this.skyMesh) {
+      this.skyMesh.position.copy(this.camera.position);
+    }
     this.renderer.render(this.scene, this.camera);
   }
 }
