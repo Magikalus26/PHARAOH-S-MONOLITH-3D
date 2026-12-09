@@ -234,7 +234,7 @@
     <!-- Bottom-Right Contextual Controls + Terracotta Action Seal -->
     <div class="hud-right-controls">
       <div class="hud-context-pills">
-        <button class="ctx-pill gold hidden" id="btn-enter-truck">🚛 CONDUIRE</button>
+        <button class="ctx-pill gold hidden" id="btn-enter-truck">🚐 CONDUIRE</button>
         <button class="ctx-pill gold hidden" id="btn-truck-bed-load">📦 CHARGER</button>
         <button class="ctx-pill fuel-pill hidden" id="btn-fuel-type">⛽ Gazole</button>
         <button class="ctx-pill parchment hidden" id="btn-return-nozzle">⛽ Raccrocher</button>
@@ -259,23 +259,24 @@
     <!-- Expanded 5-Wedge Radial Tool Wheel Overlay -->
     <div id="radial-wheel-overlay" class="rw-overlay hidden"></div>
 
-    <!-- Diegetic Cargo Truck Driving HUD (Visible ONLY when seated in driver's cab) -->
-    <div id="driving-hud" class="driving-hud hidden" aria-label="Commandes Camion">
+    <!-- Diegetic Renault Master L2H2 Driving HUD (Visible ONLY when seated in driver's cab) -->
+    <div id="driving-hud" class="driving-hud hidden" aria-label="Commandes Fourgon Renault Master">
       <div class="drv-cockpit-dock">
         <div class="drv-telemetry">
           <span id="drv-speed">0 km/h</span>
           <span class="drv-sep">•</span>
           <span id="drv-fuel">⛽ 62%</span>
           <span class="drv-sep">•</span>
-          <span id="drv-cargo">🧱 0/60</span>
+          <span id="drv-cargo">🧱 0/80</span>
         </div>
         <div class="drv-cockpit-strip">
           <button class="drv-btn ignition" id="drv-ignition" title="Clé de contact (I)">🔑 OFF</button>
           <button class="drv-btn handbrake active" id="drv-handbrake" title="Frein à main (Espace)">🅿️ FREIN</button>
           <button class="drv-btn" id="drv-lights" title="Phares (L)">💡</button>
-          <button class="drv-btn" id="drv-door-l" title="Porte Gauche">🚪G</button>
-          <button class="drv-btn" id="drv-door-r" title="Porte Droite">🚪D</button>
-          <button class="drv-btn" id="drv-horn" title="Klaxon (H)">📢</button>
+          <button class="drv-btn" id="drv-door-l" title="Porte Conducteur">🚪G</button>
+          <button class="drv-btn" id="drv-door-r" title="Porte Passager">🚪D</button>
+          <button class="drv-btn" id="drv-door-slide" title="Porte Latérale Coulissante">🚪LAT</button>
+          <button class="drv-btn" id="drv-door-rear" title="Doubles Portes Arrière">🚪AR</button>
           <button class="drv-btn exit" id="drv-exit" title="Descendre (E)">SORTIR</button>
         </div>
       </div>

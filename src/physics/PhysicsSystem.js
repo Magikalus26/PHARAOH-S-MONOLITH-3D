@@ -69,6 +69,11 @@ export class PhysicsSystem {
     // External building walls & hinged door colliders (populated by VillageBuilder)
     this.staticBoxes = [];
     this.doorColliders = [];
+    this.vehicle = null;
+  }
+
+  registerVehicle(v) {
+    this.vehicle = v;
   }
 
   registerStaticBox(minX, maxX, minZ, maxZ, maxY = 5.0) {
@@ -578,6 +583,10 @@ export class PhysicsSystem {
    */
   _getSupportHeight(px, pz, currentFootY) {
     let supportY = this.getRampHeightAt(px, pz);
+    if (this.vehicle?.getWalkableCargoFloorY) {
+      const vanFloor = this.vehicle.getWalkableCargoFloorY({ x: px, y: currentFootY, z: pz });
+      if (vanFloor > supportY) supportY = vanFloor;
+    }
     const r = this.player.radius * 0.78;
     const maxLayer = Math.min(
       PYRAMID_LAYERS - 1,

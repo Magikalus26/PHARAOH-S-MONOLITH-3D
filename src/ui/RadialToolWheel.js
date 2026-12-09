@@ -9,7 +9,7 @@ const WEDGES = [
   { id: 'drill',      label: 'Pioche',       icon: '⛏️', angleDeg: -18 },
   { id: 'vacuum',     label: 'Aspirateur',   icon: '🌀', angleDeg: 54 },
   { id: 'carver',     label: 'Machine',      icon: '⚙️', angleDeg: 126 },
-  { id: 'truck_keys', label: 'Clés Camion',  icon: '🔑', angleDeg: 198 }
+  { id: 'truck_keys', label: 'Clés Master',  icon: '🔑', angleDeg: 198 }
 ];
 
 function polarToXY(cx, cy, r, deg) {
@@ -255,7 +255,7 @@ export class RadialToolWheel {
     }
     if (toolId === 'vacuum') return 'Aspirateur';
     if (toolId === 'carver') return 'Machine';
-    if (toolId === 'truck_keys') return 'Camion';
+    if (toolId === 'truck_keys') return 'Master';
     return 'Mains';
   }
 
@@ -303,7 +303,7 @@ export class RadialToolWheel {
       drill: `T${this.state.upgrades.pickaxe}`,
       vacuum: vacLv > 0 ? `T${vacLv}` : '🔒',
       carver: acLv > 0 ? (this.autoCarver?.placed ? `${this.autoCarver.inputQueue}/${this.autoCarver.outputStack}` : `T${acLv}`) : '🔒',
-      truck_keys: '4×4'
+      truck_keys: 'L2H2'
     };
 
     const nameMap = {
@@ -311,7 +311,7 @@ export class RadialToolWheel {
       drill: drillName,
       vacuum: 'Aspirateur',
       carver: 'Machine',
-      truck_keys: 'Clés Camion'
+      truck_keys: 'Clés Master'
     };
     const iconMap = {
       hands: '🤲',

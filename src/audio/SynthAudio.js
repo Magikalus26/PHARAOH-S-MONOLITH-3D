@@ -593,6 +593,82 @@ export class SynthAudio {
     }
   }
 
+  /** Realistic van side sliding door roller-track sound (pop-out -> rail roll -> stop/slam) */
+  playSlidingDoor(opening = true) {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+
+    // 1. Exterior handle unlatch pop
+    const latch = this.ctx.createOscillator();
+    const lg = this.ctx.createGain();
+    latch.type = 'triangle';
+    latch.frequency.setValueAtTime(1180, t);
+    latch.frequency.exponentialRampToValueAtTime(340, t + 0.055);
+    lg.gain.setValueAtTime(0.20, t);
+    lg.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+    latch.connect(lg);
+    lg.connect(this.masterGain);
+    latch.start(t);
+    latch.stop(t + 0.065);
+
+    // 2. Steel roller-track glide (bandpass-filtered noise + subtle metallic rail resonance)
+    const dur = 0.52;
+    if (this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = 3.2;
+      bp.frequency.setValueAtTime(opening ? 420 : 680, t + 0.05);
+      bp.frequency.linearRampToValueAtTime(opening ? 760 : 480, t + 0.30);
+      bp.frequency.linearRampToValueAtTime(opening ? 520 : 340, t + 0.05 + dur);
+
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.001, t + 0.05);
+      ng.gain.linearRampToValueAtTime(0.24, t + 0.12);
+      ng.gain.linearRampToValueAtTime(0.18, t + 0.44);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.05 + dur);
+
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(t + 0.05);
+      src.stop(t + 0.06 + dur);
+    }
+
+    // Metallic rail bearing hum
+    const hum = this.ctx.createOscillator();
+    const hg = this.ctx.createGain();
+    hum.type = 'sawtooth';
+    const lpf = this.ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.value = 540;
+    hum.frequency.setValueAtTime(opening ? 130 : 185, t + 0.06);
+    hum.frequency.linearRampToValueAtTime(opening ? 195 : 115, t + 0.50);
+    hg.gain.setValueAtTime(0.001, t + 0.06);
+    hg.gain.linearRampToValueAtTime(0.05, t + 0.14);
+    hg.gain.exponentialRampToValueAtTime(0.001, t + 0.54);
+    hum.connect(lpf);
+    lpf.connect(hg);
+    hg.connect(this.masterGain);
+    hum.start(t + 0.06);
+    hum.stop(t + 0.56);
+
+    // 3. End-of-rail stop catch (open) or heavy panel-van shut thud (close)
+    const endT = t + 0.52;
+    const stopOsc = this.ctx.createOscillator();
+    const sg = this.ctx.createGain();
+    stopOsc.type = 'sine';
+    stopOsc.frequency.setValueAtTime(opening ? 210 : 122, endT);
+    stopOsc.frequency.exponentialRampToValueAtTime(opening ? 74 : 32, endT + 0.15);
+    sg.gain.setValueAtTime(opening ? 0.22 : 0.42, endT);
+    sg.gain.exponentialRampToValueAtTime(0.001, endT + 0.17);
+    stopOsc.connect(sg);
+    sg.connect(this.masterGain);
+    stopOsc.start(endT);
+    stopOsc.stop(endT + 0.18);
+  }
+
   /** Wall light switch or dashboard toggle snap */
   playLightSwitch(on = true) {
     if (!this._ready()) return;

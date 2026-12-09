@@ -970,18 +970,18 @@ body.driving-truck .hud-quest-scroll {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 3px;
 }
 
 .drv-btn {
   height: 30px;
-  padding: 0 7px;
+  padding: 0 5px;
   border-radius: 7px;
-  border: 1.6px solid #754819;
+  border: 1.5px solid #754819;
   background: linear-gradient(180deg, #FAF0D7 0%, #DFBE86 100%);
   color: var(--ink);
   font-family: var(--font-display);
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 900;
   cursor: pointer;
   white-space: nowrap;

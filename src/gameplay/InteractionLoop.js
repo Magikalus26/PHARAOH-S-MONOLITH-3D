@@ -967,13 +967,21 @@ export class InteractionLoop {
       ((this.nearTruckPart.kind === 'TRUCK_DOOR_L' && this.truck.leftDoorOpen) ||
        (this.nearTruckPart.kind === 'TRUCK_DOOR_R' && this.truck.rightDoorOpen));
 
+    const nearCargoDoor =
+      this.nearTruckPart?.kind === 'VAN_SLIDING_DOOR' ||
+      this.nearTruckPart?.kind === 'VAN_REAR_L' ||
+      this.nearTruckPart?.kind === 'VAN_REAR_R' ||
+      (this.truck.getWalkableCargoFloorY && this.truck.getWalkableCargoFloorY(p) > 0);
+
     const showTailgateBedLoad =
       !this.truck.driverSeated &&
-      this.nearTruckPart?.kind === 'TRUCK_TAILGATE' &&
-      this.truck.tailgateOpen &&
+      nearCargoDoor &&
+      this.truck.cargoAccessible &&
       ((inv.carved > 0 && this.truck.blocksCount < this.truck.maxCapacity) ||
        (this.truck.blocksCount > 0 && totalHeld < carryCap));
-    const bedLoadLabel = inv.carved > 0 ? `📦 CHARGER (${this.truck.blocksCount}/60)` : `🧱 PRENDRE (${this.truck.blocksCount}/60)`;
+    const bedLoadLabel = inv.carved > 0
+      ? `📦 CHARGER (${this.truck.blocksCount}/${this.truck.maxCapacity})`
+      : `🧱 PRENDRE (${this.truck.blocksCount}/${this.truck.maxCapacity})`;
 
     const baseCtx = {
       canSledToggle,
@@ -988,7 +996,7 @@ export class InteractionLoop {
 
     if (tool !== 'carver') ac.hideGhost();
 
-    // 0. Holding Gas Station Fuel Nozzle -> Refuel Truck or Return to Pump
+    // 0. Holding Gas Station Fuel Nozzle -> Refuel Renault Master or Return to Pump
     if (this.activePump) {
       this.rayResult = null;
       if (this.nearTruckPart?.kind === 'TRUCK_FUEL_CAP') {
@@ -1000,7 +1008,7 @@ export class InteractionLoop {
         this.currentAction = { ...baseCtx, id: 'RETURN_NOZZLE', label: 'RACCROCHER', icon: 'fuel' };
         return;
       }
-      this.currentAction = { ...baseCtx, id: 'HOLDING_NOZZLE', label: 'VERS CAMION', icon: 'fuel' };
+      this.currentAction = { ...baseCtx, id: 'HOLDING_NOZZLE', label: 'VERS FOURGON', icon: 'fuel' };
       return;
     }
 
@@ -1011,7 +1019,7 @@ export class InteractionLoop {
       return;
     }
 
-    // 2. TRUCK KEYS TOOL MODE
+    // 2. VAN KEYS TOOL MODE
     if (tool === 'truck_keys') {
       this.rayResult = null;
       if (showEnterTruck) {
@@ -1069,10 +1077,10 @@ export class InteractionLoop {
       return;
     }
 
-    // 6. HANDS / INTERACTIVE WORLD MODE (Truck doors, Village doors, Light switches, Gas Pumps, Stations, Pyramid)
+    // 6. HANDS / INTERACTIVE WORLD MODE (Renault Master doors, Village doors, Light switches, Gas Pumps, Stations, Pyramid)
     const showModeToggle = nearPyramid || inv.carved > 0 || this.state.sandbox;
 
-    // 6a. Cargo Truck Articulated Doors & Tailgate
+    // 6a. Renault Master L2H2 Four Independent Articulated Door Systems
     if (this.nearTruckPart) {
       if (this.nearTruckPart.kind === 'TRUCK_DOOR_L') {
         this.currentAction = {
@@ -1094,11 +1102,31 @@ export class InteractionLoop {
         };
         return;
       }
-      if (this.nearTruckPart.kind === 'TRUCK_TAILGATE') {
+      if (this.nearTruckPart.kind === 'VAN_SLIDING_DOOR') {
         this.currentAction = {
           ...baseCtx,
-          id: 'TOGGLE_TRUCK_TAILGATE',
-          label: this.truck.tailgateOpen ? 'FERMER BENNE' : 'OUVRIR BENNE',
+          id: 'TOGGLE_VAN_SLIDING',
+          label: this.truck.slidingDoorOpen ? 'FERMER LAT.' : 'COULISSANTE',
+          icon: 'door',
+          showModeToggle
+        };
+        return;
+      }
+      if (this.nearTruckPart.kind === 'VAN_REAR_L') {
+        this.currentAction = {
+          ...baseCtx,
+          id: 'TOGGLE_VAN_REAR_L',
+          label: this.truck.rearLeftDoorOpen ? 'FERMER AR G' : 'PORTE AR G',
+          icon: 'door',
+          showModeToggle
+        };
+        return;
+      }
+      if (this.nearTruckPart.kind === 'VAN_REAR_R') {
+        this.currentAction = {
+          ...baseCtx,
+          id: 'TOGGLE_VAN_REAR_R',
+          label: this.truck.rearRightDoorOpen ? 'FERMER AR D' : 'PORTE AR D',
           icon: 'door',
           showModeToggle
         };
@@ -1227,7 +1255,7 @@ export class InteractionLoop {
     const bpStats = this.state.getBackpackStats();
     const vacStats = this.state.getVacuumStats();
 
-    // TRUCK INTERACTIONS
+    // RENAULT MASTER UTILITY VAN INTERACTIONS
     if (act === 'TOGGLE_TRUCK_DOOR_L' && isInitialPress) {
       const open = this.truck.toggleLeftDoor();
       this.handReachT = 1.0;
@@ -1243,10 +1271,24 @@ export class InteractionLoop {
       this.actionCooldown = 0.28;
       return;
     }
-    if (act === 'TOGGLE_TRUCK_TAILGATE' && isInitialPress) {
-      const open = this.truck.toggleTailgate();
+    if (act === 'TOGGLE_VAN_SLIDING' && isInitialPress) {
+      const open = this.truck.toggleSlidingDoor();
       this.handReachT = 1.0;
-      this.callbacks.onToast?.(open ? 'Benne ouverte (rampe 90°) — chargez jusqu’à 60 blocs !' : 'Benne refermée');
+      this.callbacks.onToast?.(open ? 'Porte latérale coulissante ouverte — chargez jusqu’à 80 blocs !' : 'Porte latérale coulissante fermée');
+      this.actionCooldown = 0.40;
+      return;
+    }
+    if (act === 'TOGGLE_VAN_REAR_L' && isInitialPress) {
+      const open = this.truck.toggleRearLeftDoor();
+      this.handReachT = 1.0;
+      this.callbacks.onToast?.(open ? 'Porte arrière gauche ouverte (110°)' : 'Porte arrière gauche fermée');
+      this.actionCooldown = 0.28;
+      return;
+    }
+    if (act === 'TOGGLE_VAN_REAR_R' && isInitialPress) {
+      const open = this.truck.toggleRearRightDoor();
+      this.handReachT = 1.0;
+      this.callbacks.onToast?.(open ? 'Porte arrière droite ouverte (110°)' : 'Porte arrière droite fermée');
       this.actionCooldown = 0.28;
       return;
     }
@@ -1259,7 +1301,7 @@ export class InteractionLoop {
       this.keyJingleT = 1.0;
       const locked = this.truck.honkAndFlash();
       const dist = Math.round(Math.hypot(this.physics.player.position.x - this.truck.position.x, this.physics.player.position.z - this.truck.position.z));
-      this.callbacks.onToast?.(`🔑 Camion (${dist}m) — ${locked ? 'Verrouillé' : 'Déverrouillé'} · Klaxon !`);
+      this.callbacks.onToast?.(`🔑 Renault Master (${dist}m) — ${locked ? 'Verrouillé' : 'Déverrouillé'} · Klaxon !`);
       this.actionCooldown = 0.4;
       return;
     }

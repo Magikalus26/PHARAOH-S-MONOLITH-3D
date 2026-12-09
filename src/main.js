@@ -3,7 +3,7 @@ import { SceneManager } from './engine/SceneManager.js';
 import { PyramidBuilder, TOTAL_BLOCKS } from './engine/PyramidBuilder.js';
 import { PhysicsSystem } from './physics/PhysicsSystem.js';
 import { AutoCarverMachine } from './gameplay/AutoCarverMachine.js';
-import { CargoTruck } from './vehicles/CargoTruck.js';
+import { RenaultMasterVan } from './vehicles/RenaultMasterVan.js';
 import { VillageBuilder, FUEL_TYPES } from './world/VillageBuilder.js';
 import { InteractionLoop } from './gameplay/InteractionLoop.js';
 import { QuestCodex } from './ui/QuestCodex.js';
@@ -111,7 +111,8 @@ class PharaohMonolithApp {
     this.pyramid = new PyramidBuilder(this.sceneManager.scene);
     this.physics = new PhysicsSystem(this.sceneManager, this.pyramid, this.audio);
     this.autoCarver = new AutoCarverMachine(this.sceneManager, this.physics, this.audio);
-    this.truck = new CargoTruck(this.sceneManager, this.physics, this.audio);
+    this.truck = new RenaultMasterVan(this.sceneManager, this.physics, this.audio);
+    this.physics.registerVehicle(this.truck);
     this.village = new VillageBuilder(this.sceneManager, this.physics, this.audio);
 
     this.interaction = new InteractionLoop({
@@ -406,10 +407,20 @@ class PharaohMonolithApp {
       this.refreshDrivingHud();
     });
 
-    document.getElementById('drv-horn').addEventListener('click', (e) => {
+    document.getElementById('drv-door-slide').addEventListener('click', (e) => {
       e.stopPropagation();
       this.audio.unlock();
-      this.truck.honkAndFlash();
+      const open = this.truck.toggleSlidingDoor();
+      this.showToast(open ? 'Porte latérale coulissante ouverte' : 'Porte latérale coulissante fermée');
+      this.refreshDrivingHud();
+    });
+
+    document.getElementById('drv-door-rear').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.audio.unlock();
+      const open = this.truck.toggleRearDoorsBoth();
+      this.showToast(open ? 'Doubles portes arrière ouvertes (110°)' : 'Doubles portes arrière fermées');
+      this.refreshDrivingHud();
     });
 
     document.getElementById('drv-exit').addEventListener('click', (e) => {
@@ -479,6 +490,8 @@ class PharaohMonolithApp {
     document.getElementById('drv-lights').classList.toggle('active', this.truck.headlightsOn);
     document.getElementById('drv-door-l').classList.toggle('active', this.truck.leftDoorOpen);
     document.getElementById('drv-door-r').classList.toggle('active', this.truck.rightDoorOpen);
+    document.getElementById('drv-door-slide').classList.toggle('active', this.truck.slidingDoorOpen);
+    document.getElementById('drv-door-rear').classList.toggle('active', this.truck.rearLeftDoorOpen || this.truck.rearRightDoorOpen);
   }
 
   handleTruckIgnition() {
